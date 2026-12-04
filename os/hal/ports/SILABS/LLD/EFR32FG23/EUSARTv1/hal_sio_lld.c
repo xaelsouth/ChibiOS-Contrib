@@ -246,7 +246,7 @@ __STATIC_INLINE void usart_enable_rx_irq(SIODriver* siop) {
       USART_TypeDef* usart = siop->usart;
       usart->IEN_SET = USART_IEN_RXFULL;
     } else {
-      USART_TypeDef* usart = siop->usart;
+      EUSART_TypeDef* usart = siop->usart;
       usart->IEN_SET = EUSART_IEN_RXFL;
     }
   }
@@ -312,109 +312,7 @@ __STATIC_INLINE void usart_enable_tx_end_irq(SIODriver* siop) {
 /*===========================================================================*/
 /* Driver interrupt handlers.                                                */
 /*===========================================================================*/
-#if (EFR32_SIO_USE_EUSART1 == TRUE) || defined(__DOXYGEN__)
-/**
- * @brief   EFR32_EUSART1_RX_HANDLER interrupt handler.
- *
- * @isr
- */
-OSAL_IRQ_HANDLER(EFR32_EUSART1_RX_HANDLER) {
-
-  OSAL_IRQ_PROLOGUE();
-  sio_lld_serve_interrupt(&SIOD1);
-  OSAL_IRQ_EPILOGUE();
-}
-
-/**
- * @brief   EFR32_EUSART1_TX_HANDLER interrupt handler.
- *
- * @isr
- */
-OSAL_IRQ_HANDLER(EFR32_EUSART1_TX_HANDLER) {
-
-  OSAL_IRQ_PROLOGUE();
-  sio_lld_serve_interrupt(&SIOD1);
-  OSAL_IRQ_EPILOGUE();
-}
-#endif
-
-#if (EFR32_SIO_USE_EUSART2 == TRUE) || defined(__DOXYGEN__)
-/**
- * @brief   EFR32_EUSART2_RX_HANDLER interrupt handler.
- *
- * @isr
- */
-OSAL_IRQ_HANDLER(EFR32_EUSART2_RX_HANDLER) {
-
-  OSAL_IRQ_PROLOGUE();
-  sio_lld_serve_interrupt(&SIOD2);
-  OSAL_IRQ_EPILOGUE();
-}
-
-/**
- * @brief   EFR32_EUSART2_TX_HANDLER interrupt handler.
- *
- * @isr
- */
-OSAL_IRQ_HANDLER(EFR32_EUSART2_TX_HANDLER) {
-
-  OSAL_IRQ_PROLOGUE();
-  sio_lld_serve_interrupt(&SIOD2);
-  OSAL_IRQ_EPILOGUE();
-}
-#endif
-
-#if (EFR32_SIO_USE_EUSART3 == TRUE) || defined(__DOXYGEN__)
-/**
- * @brief   EFR32_EUSART3_RX_HANDLER interrupt handler.
- *
- * @isr
- */
-OSAL_IRQ_HANDLER(EFR32_EUSART3_RX_HANDLER) {
-
-  OSAL_IRQ_PROLOGUE();
-  sio_lld_serve_interrupt(&SIOD3);
-  OSAL_IRQ_EPILOGUE();
-}
-
-/**
- * @brief   EFR32_EUSART3_TX_HANDLER interrupt handler.
- *
- * @isr
- */
-OSAL_IRQ_HANDLER(EFR32_EUSART3_TX_HANDLER) {
-
-  OSAL_IRQ_PROLOGUE();
-  sio_lld_serve_interrupt(&SIOD3);
-  OSAL_IRQ_EPILOGUE();
-}
-#endif
-
-#if (EFR32_SIO_USE_USART1 == TRUE) || defined(__DOXYGEN__)
-/**
- * @brief   EFR32_USART1_RX_HANDLER interrupt handler.
- *
- * @isr
- */
-OSAL_IRQ_HANDLER(EFR32_USART1_RX_HANDLER) {
-
-  OSAL_IRQ_PROLOGUE();
-  sio_lld_serve_interrupt(&SIOD4);
-  OSAL_IRQ_EPILOGUE();
-}
-
-/**
- * @brief   EFR32_USART1_TX_HANDLER interrupt handler.
- *
- * @isr
- */
-OSAL_IRQ_HANDLER(EFR32_USART1_TX_HANDLER) {
-
-  OSAL_IRQ_PROLOGUE();
-  sio_lld_serve_interrupt(&SIOD4);
-  OSAL_IRQ_EPILOGUE();
-}
-#endif
+/* IRQ handlers are in hal_eusart_irq.c (shared with UART driver).          */
 
 /*===========================================================================*/
 /* Driver exported functions.                                                */
@@ -1038,6 +936,7 @@ __STATIC_INLINE void sio_lld_serve_interrupt_eusart(SIODriver* siop) {
   EUSART_TypeDef* u = siop->usart;
   uint32_t ien = u->IEN;
   uint32_t ifr = u->IF;
+  const uint32_t ifr_orig = ifr;
 
   osalDbgAssert(siop->state == SIO_READY, "invalid state");
 
@@ -1105,7 +1004,7 @@ __STATIC_INLINE void sio_lld_serve_interrupt_eusart(SIODriver* siop) {
     /* Updating control registers, some sources could have been disabled.*/
     u->IEN = ien;
 
-    u->IF = ifr;
+    u->IF_CLR = ifr_orig & ~ifr;
 
     /* The callback is invoked.*/
     __sio_callback(siop);
@@ -1128,6 +1027,7 @@ __STATIC_INLINE void sio_lld_serve_interrupt_usart(SIODriver* siop) {
   USART_TypeDef* u = siop->usart;
   uint32_t ien = u->IEN;
   uint32_t ifr = u->IF;
+  const uint32_t ifr_orig = ifr;
 
   osalDbgAssert(siop->state == SIO_READY, "invalid state");
 
@@ -1195,7 +1095,7 @@ __STATIC_INLINE void sio_lld_serve_interrupt_usart(SIODriver* siop) {
     /* Updating control registers, some sources could have been disabled.*/
     u->IEN = ien;
 
-    u->IF = ifr;
+    u->IF_CLR = ifr_orig & ~ifr;
 
     /* The callback is invoked.*/
     __sio_callback(siop);
