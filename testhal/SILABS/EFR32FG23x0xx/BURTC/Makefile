@@ -1,9 +1,5 @@
 ##############################################################################
-# testhal/SILABS/EFR32FG23x0xx/SYSTICKv3
-# System tick test for the default SYSTICKv3 driver (LETIMER0 @ 32768 Hz,
-# 24-bit counter extended to 32 bits by the UF interrupt).
-# No EFR32_USE_SYSTICKVx variable needed — SYSTICKv3 is the platform default.
-# Mode: FREERUNNING (CH_CFG_ST_TIMEDELTA != 0).
+# testhal/SILABS/EFR32FG23x0xx/BURTC
 ##############################################################################
 
 ifeq ($(USE_OPT),)
@@ -79,7 +75,7 @@ CPPSRC = $(ALLCPPSRC)
 ASMSRC = $(ALLASMSRC)
 ASMXSRC = $(ALLXASMSRC)
 
-INCDIR = . $(ALLINC) $(CHIBIOS)/os/hal/lib/streams $(CHIBIOS_CONTRIB)/os/various $(RAILEMLIBINC)
+INCDIR = . .. $(ALLINC) $(CHIBIOS)/os/hal/lib/streams $(CHIBIOS_CONTRIB)/os/various $(RAILEMLIBINC)
 
 CWARN = -Wall -Wextra -Wundef -Wstrict-prototypes -Wcast-align=strict
 CPPWARN = -Wall -Wextra -Wundef
@@ -93,11 +89,6 @@ UDEFS = -DEFR32FG23B010F512IM48=1 \
         -DSL_RAIL_UTIL_PROTOCOL_IEEE802154_GB868_ENABLE=0 \
         -DFEAT_RF_2G4=0 \
         -DFEAT_RF_SUBG=1
-
-# "make ST_PERIODIC=yes" builds OSAL_ST_MODE_PERIODIC instead of FREERUNNING.
-ifeq ($(ST_PERIODIC),yes)
-UDEFS += -DEFR32_ST_TEST_PERIODIC=1
-endif
 
 UADEFS =
 

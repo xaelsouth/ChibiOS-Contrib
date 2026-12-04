@@ -25,9 +25,8 @@
  *          Clock: EM23GRPACLK (LFXO/LFRCO/ULFRCO). The prescaler is set
  *          from the GPTConfig.frequency field.
  *
- *          Conflict guard: if SYSTICKv3 is also using LETIMER0
- *          (EFR32_ST_USE_TIMER==1 with OSAL_ST_MODE==FREERUNNING),
- *          enabling both will cause a compile-time error.
+ *          LETIMER0 is not used as the system tick on FG23 (SYSTICKv2/SYSRTC
+ *          is the default), so this driver can claim it freely.
  *
  * @addtogroup GPT
  * @{
@@ -35,6 +34,120 @@
 
 #include "hal.h"
 #include "hal_letimer_lld.h"
+
+#if (EFR32_LETIMER_WIN_USE_LETIMER0 == TRUE) || defined(__DOXYGEN__)
+
+static letimer_window_cb_t letimer_window_cb;
+/* Period of the next window; written by letimer_lld_window_set_period()
+   (thread context), read/re-armed by the UF ISR. 32-bit aligned access is
+   atomic on Cortex-M, so the ISR always sees a consistent value. */
+static volatile uint32_t letimer_window_ticks;
+
+static void letimer_sync_wait(void) {
+  volatile uint32_t sp = 4000000UL;
+  while (((LETIMER0->SYNCBUSY & 0xFFFFFFFFUL) != 0U) && (--sp != 0U)) { }
+}
+
+OSAL_IRQ_HANDLER(EFR32_LETIM1_HANDLER) {
+  OSAL_IRQ_PROLOGUE();
+  if ((LETIMER0->IF & LETIMER_IF_UF) != 0U) {
+    LETIMER0->IF_CLR = LETIMER_IF_UF;
+    if (letimer_window_cb != NULL) {
+      letimer_window_cb();
+    }
+    /* Re-arm the next one-shot window with the current period. In ONESHOT
+       mode the counter is stopped right after UF, and COMP0 must only be
+       written while stopped — so this is glitch-free. SYNCBUSY is pumped
+       because CMD writes while busy bus-fault on xG23. */
+    uint32_t ticks = letimer_window_ticks;
+    if (ticks != 0U) {
+      letimer_sync_wait();
+      LETIMER0->COMP0 = 0xFFFFFFU - (ticks & 0xFFFFFFU);
+      letimer_sync_wait();
+      LETIMER0->CMD_SET = LETIMER_CMD_START;
+    }
+  }
+  OSAL_IRQ_EPILOGUE();
+}
+
+void letimer_lld_window_start(uint32_t ticks, letimer_window_cb_t cb) {
+  letimer_window_cb = cb;
+  letimer_window_ticks = ticks & 0xFFFFFFU;
+
+  CMU->CLKEN0_SET = CMU_CLKEN0_LETIMER0;
+
+  /* Buffered registers (TOP/COMP0/CTRL) are only safe to write while the
+     module is disabled. */
+  LETIMER0->EN_CLR = LETIMER_EN_EN;
+  letimer_sync_wait();
+
+  LETIMER0->IEN = 0U;
+  LETIMER0->IF_CLR = _LETIMER_IF_MASK;
+
+  /* ONESHOT: stops after one underflow; a PRS START pulse (routed via
+     SIGROUTE_CON_LETIMER0_START) (re)starts the window. While running,
+     further START pulses are ignored — no retrigger. */
+  LETIMER0->CTRL = LETIMER_CTRL_REPMODE_ONESHOT;
+  LETIMER0->COMP0 = 0xFFFFFFU - (ticks & 0xFFFFFFU);   /* 24-bit down-counter */
+  LETIMER0->TOP   = 0xFFFFFFU;
+  LETIMER0->PRSMODE = LETIMER_PRSMODE_PRSSTARTMODE_RISING;
+  letimer_sync_wait();
+
+  /* Enable last so TOP is loaded; then arm the UF interrupt. */
+  LETIMER0->EN_SET = LETIMER_EN_EN;
+  letimer_sync_wait();
+  LETIMER0->IEN_SET = LETIMER_IEN_UF;
+
+  nvicEnableVector(EFR32_LETIM1_NUMBER, EFR32_LETIMER_WIN_IRQ_PRIORITY);
+}
+
+void letimer_lld_window_kick(void) {
+  if ((LETIMER0->STATUS & LETIMER_STATUS_RUNNING) == 0U) {
+    LETIMER0->CMD_SET = LETIMER_CMD_START;
+  }
+}
+
+void letimer_lld_window_set_period(uint32_t ticks) {
+  letimer_window_ticks = ticks & 0xFFFFFFU;
+  /* If the window chain is enabled but currently stopped, start it now with
+     the new period; otherwise the UF ISR picks the new period up at the next
+     re-arm. COMP0 is only written while the counter is stopped. */
+  if (((LETIMER0->EN & LETIMER_EN_EN) != 0U) &&
+      ((LETIMER0->STATUS & LETIMER_STATUS_RUNNING) == 0U) &&
+      (letimer_window_ticks != 0U)) {
+    letimer_sync_wait();
+    LETIMER0->COMP0 = 0xFFFFFFU - letimer_window_ticks;
+    letimer_sync_wait();
+    LETIMER0->CMD_SET = LETIMER_CMD_START;
+  }
+}
+
+void letimer_lld_window_restart(uint32_t ticks) {
+  letimer_window_ticks = ticks & 0xFFFFFFU;
+  if ((LETIMER0->EN & LETIMER_EN_EN) == 0U || letimer_window_ticks == 0U) {
+    return;
+  }
+  /* Stop, reprogram COMP0 (safe only while the counter is stopped), start. */
+  LETIMER0->CMD_CLR = LETIMER_CMD_STOP;
+  letimer_sync_wait();
+  LETIMER0->COMP0 = 0xFFFFFFU - letimer_window_ticks;
+  letimer_sync_wait();
+  LETIMER0->CMD_SET = LETIMER_CMD_START;
+}
+
+void letimer_lld_window_stop(void) {
+  nvicDisableVector(EFR32_LETIM1_NUMBER);
+  LETIMER0->IEN = 0U;
+  LETIMER0->IF_CLR = _LETIMER_IF_MASK;
+  LETIMER0->CMD_CLR = LETIMER_CMD_STOP;
+  letimer_sync_wait();
+  LETIMER0->EN_CLR = LETIMER_EN_EN;
+  letimer_sync_wait();
+  CMU->CLKEN0_CLR = CMU_CLKEN0_LETIMER0;
+  letimer_window_cb = NULL;
+  letimer_window_ticks = 0U;
+}
+#endif /* EFR32_LETIMER_WIN_USE_LETIMER0 */
 
 #if (HAL_USE_GPT == TRUE) && (EFR32_LETIMER_GPT_USE_LETIMER0 == TRUE) || defined(__DOXYGEN__)
 

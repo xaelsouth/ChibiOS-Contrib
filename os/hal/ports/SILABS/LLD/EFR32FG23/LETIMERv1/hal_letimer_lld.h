@@ -19,12 +19,10 @@
  * @brief   EFR32FG23 LETIMER low-level driver header (GPT-compatible).
  *
  * @details LETIMER0 is a 24-bit low-energy timer clocked from EM23GRPACLK
- *          (LFXO/LFRCO/ULFRCO). It can be used either as the system tick
- *          (via SYSTICKv3) or as a standalone GPT timer (via this driver).
- *          Use EFR32_LETIMER_GPT_USE_LETIMER0 to claim it for GPT.
- *
- *          Do NOT enable both SYSTICKv3 (EFR32_ST_USE_TIMER=1) and this
- *          GPT driver on LETIMER0 simultaneously — they conflict.
+ *          (LFXO/LFRCO/ULFRCO). On FG23 it is NOT used as the system tick
+ *          (SYSTICKv2/SYSRTC is the default), so this driver can use it as
+ *          a standalone GPT timer. Claim it with
+ *          EFR32_LETIMER_GPT_USE_LETIMER0=TRUE in mcuconf.h.
  *
  * @addtogroup GPT
  * @{
@@ -32,6 +30,86 @@
 
 #ifndef HAL_LETIMER_LLD_H
 #define HAL_LETIMER_LLD_H
+
+#if !defined(EFR32_LETIMER_WIN_USE_LETIMER0) || defined(__DOXYGEN__)
+#define EFR32_LETIMER_WIN_USE_LETIMER0    FALSE
+#endif
+
+#if !defined(EFR32_LETIMER_WIN_IRQ_PRIORITY) || defined(__DOXYGEN__)
+#define EFR32_LETIMER_WIN_IRQ_PRIORITY    4
+#endif
+
+#if defined(EFR32_LETIMER_GPT_USE_LETIMER0) && (EFR32_LETIMER_GPT_USE_LETIMER0 == TRUE) && \
+    (EFR32_LETIMER_WIN_USE_LETIMER0 == TRUE)
+#error "LETIMER0 cannot be claimed by both the GPT driver and the window API"
+#endif
+
+/**
+ * @brief   Window-end callback, invoked from the LETIMER0 underflow ISR.
+ */
+typedef void (*letimer_window_cb_t)(void);
+
+#if (EFR32_LETIMER_WIN_USE_LETIMER0 == TRUE) || defined(__DOXYGEN__)
+/*===========================================================================*/
+/* PRS-started one-shot window (independent of HAL_USE_GPT).                 */
+/*===========================================================================*/
+
+/**
+ * @brief   Arm a self-re-arming window chain on LETIMER0.
+ * @details Configures LETIMER0 in REPMODE_ONESHOT. The UF interrupt fires at
+ *          the end of every window and @p cb is called from ISR context —
+ *          the natural place to snapshot a pulse counter (e.g. PCNT0) plus
+ *          the system time into a ring buffer. Right after the callback the
+ *          ISR re-arms the next one-shot window with the current period
+ *          (letimer_lld_window_set_period), so windows keep coming
+ *          periodically without any CPU involvement; a PRS START pulse
+ *          (SIGROUTE_CON_LETIMER0_START) can additionally start a stopped
+ *          window but never restarts a running one (no retrigger).
+ *
+ *          Because the sampled counter (e.g. PCNT) is free-running and never
+ *          reset, pulses arriving between windows are never lost — they are
+ *          simply attributed to the next window's delta.
+ *
+ * @param[in] ticks         window length in EM23GRPACLK ticks (24-bit)
+ * @param[in] cb            window-end callback (ISR context), may be NULL
+ */
+void letimer_lld_window_start(uint32_t ticks, letimer_window_cb_t cb);
+
+/**
+ * @brief   Change the window period.
+ * @details The new period applies from the next window (the UF ISR re-arms
+ *          with the stored value). COMP0 is only rewritten while the one-shot
+ *          counter is stopped, so there is no glitch. If the timer is enabled
+ *          but currently stopped, it is (re)started immediately.
+ *
+ * @param[in] ticks         new window length in EM23GRPACLK ticks (24-bit)
+ */
+void letimer_lld_window_set_period(uint32_t ticks);
+
+/**
+ * @brief   Restart the window immediately with a new period.
+ * @details Stops the (possibly running) one-shot counter, rewrites COMP0 and
+ *          starts again — so the new period applies to the window that is
+ *          about to run, not only from the next re-arm. Call from thread
+ *          context (e.g. when a pulse burst starts and the remaining idle
+ *          window must not delay the first measurement).
+ *
+ * @param[in] ticks         new window length in EM23GRPACLK ticks (24-bit)
+ */
+void letimer_lld_window_restart(uint32_t ticks);
+
+/**
+ * @brief   Disarm the LETIMER0 window chain (stops the timer, frees the vector).
+ */
+void letimer_lld_window_stop(void);
+
+/**
+ * @brief   Restart the window if it is not running.
+ * @details Issues CMD START only when the timer is stopped; START while
+ *          running is a hardware no-op anyway.
+ */
+void letimer_lld_window_kick(void);
+#endif
 
 #if (HAL_USE_GPT == TRUE) || defined(__DOXYGEN__)
 

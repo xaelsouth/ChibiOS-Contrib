@@ -72,12 +72,15 @@
  */
 #define EFR32_HAS_RTC                       TRUE
 #define EFR32_RTC_HAS_SUBSECONDS            TRUE
+/* One alarm. Hardware-wise it lives on SYSRTC CMP1 (BURTC's single COMP
+   is owned by the calendar tick) — see BURTCv1. Requires
+   EFR32_SYSRTC_USE_SYSRTC=TRUE. */
 #define EFR32_RTC_NUM_ALARMS                1
 
 /*
  * LETIM driver system settings.
  * NOTE: LETIMER0 on FG23 is a 24-bit counter (_LETIMER_CNT_MASK = 0x00FFFFFF),
- * not 32-bit — SYSTICKv3 models it as 24-bit (ST_INIT_VALUE 0x00FFFFFF).
+ * not 32-bit.
  */
 #define EFR32_LETIM1_IS_32BITS              FALSE
 #define EFR32_LETIM1_IS_24BITS              TRUE
@@ -187,7 +190,7 @@
 
 /*
  * BURTC driver system settings (BURTC_COUNT = 1: 32-bit backup RTC,
- * also usable as system tick — SYSTICKv4).
+ * used as calendar/timekeeper only — the system tick is SYSRTC (SYSTICKv2)).
  */
 #define EFR32_HAS_BURTC                     TRUE
 

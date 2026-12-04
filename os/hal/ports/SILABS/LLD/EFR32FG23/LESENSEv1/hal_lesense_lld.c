@@ -86,9 +86,20 @@ void lesense_lld_start(LESENSEDriver *lp, const LESENSEConfig *cfg) {
   LESENSE->CFG = (LESENSE->CFG & ~_LESENSE_CFG_SCANMODE_MASK) |
                 (cfg->scanmode & _LESENSE_CFG_SCANMODE_MASK);
 
-  /* Timing, peripheral control. */
+  /* Timing, peripheral control, PRS outputs. */
   LESENSE->TIMCTRL = cfg->timctrl;
   LESENSE->PERCTRL = cfg->perctrl;
+  LESENSE->PRSCTRL = cfg->prsctrl;
+
+  /* Decoder control + FSM arcs. With PRSCNT set, an arc with PRSACT=UP
+     pulses DECOUT0 per count event — route it via PRS to PCNT to count hits
+     autonomously, without any per-scan CPU interrupt. */
+  LESENSE->DECCTRL = cfg->decctrl;
+  if (cfg->arcs != NULL) {
+    for (uint32_t i = 0; i < cfg->num_arcs && i < EFR32_LESENSE_MAX_ARCS; i++) {
+      LESENSE->ST[i].ARC = cfg->arcs[i];
+    }
+  }
 
   /* Configure each channel. */
   for (uint32_t i = 0; i < cfg->num_channels && i < EFR32_LESENSE_MAX_CHANNELS; i++) {
@@ -103,8 +114,21 @@ void lesense_lld_start(LESENSEDriver *lp, const LESENSEConfig *cfg) {
   LESENSE->CMD_SET = LESENSE_CMD_CLEARBUF;
   LESENSE->IF_CLR = _LESENSE_IF_MASK;
 
-  /* Enable interrupts for all active channels + scan done + result watermark. */
-  LESENSE->IEN_SET = chen | LESENSE_IEN_SCANDONE | LESENSE_IEN_RESWL;
+  /* Interrupt policy:
+     - callback set      -> per-scan IRQs (channel hits + SCANDONE + RESWL).
+     - only hit_callback -> channel-hit IRQs only (no per-scan SCANDONE),
+       e.g. SETIF=POSEDGE gives one IRQ per hit edge: a cheap "first pulse"
+       wakeup while the counting itself runs autonomously via DECOUT0/PRS.
+     - both NULL         -> fully autonomous, no IRQ at all. */
+  if (cfg->callback != NULL) {
+    LESENSE->IEN_SET = chen | LESENSE_IEN_SCANDONE | LESENSE_IEN_RESWL;
+  }
+  else if (cfg->hit_callback != NULL) {
+    LESENSE->IEN_SET = chen;
+  }
+  else {
+    LESENSE->IEN_CLR = _LESENSE_IEN_MASK;
+  }
 
   /* Enable LESENSE last, after all configuration. */
   LESENSE->EN_SET = LESENSE_EN_EN;
@@ -116,7 +140,9 @@ void lesense_lld_start(LESENSEDriver *lp, const LESENSEConfig *cfg) {
     while (((LESENSE->SYNCBUSY & _LESENSE_SYNCBUSY_MASK) != 0U) && (--sp != 0U)) {}
   }
 
-  nvicEnableVector(EFR32_LESENSE_NUMBER, EFR32_LESENSE_IRQ_PRIORITY);
+  if (cfg->callback != NULL || cfg->hit_callback != NULL) {
+    nvicEnableVector(EFR32_LESENSE_NUMBER, EFR32_LESENSE_IRQ_PRIORITY);
+  }
 
   /* Allocate DMA stream for result FIFO if configured. */
 #if defined(EFR32_DMA_REQUIRED)
@@ -172,6 +198,58 @@ uint32_t lesense_lld_get_scanres(LESENSEDriver *lp) {
   return lp->scanres;
 }
 
+/**
+ * @brief   Change the scan frequency at runtime.
+ * @details Reprograms the PCPRESC/PCTOP fields of TIMCTRL (the scan period
+ *          counter), so the scan frequency becomes
+ *            Fscan = EFR32_EM23GRPACLK / ((1 + PCTOP) * 2^PCPRESC)  (RM Fig 29.2)
+ *          with PCPRESC 0..7 and PCTOP 0..255 -> 1 Hz .. 32768 Hz at 32768 Hz
+ *          LESENSECLK (practical max is lower: each scan needs excitation +
+ *          measurement time). The smallest achievable frequency >= @p hz is
+ *          selected (never undersample); above the grid maximum the maximum
+ *          is used. LFPRESC/STARTDLY are channel-timing fields and are NOT
+ *          touched here. SYNCBUSY is waited out (bounded) first — writing
+ *          while busy bus-faults on xG23.
+ *
+ * @param[in] lp    pointer to LESENSEDriver
+ * @param[in] hz    requested scan frequency in Hz
+ */
+void lesense_lld_set_scan_hz(LESENSEDriver *lp, float hz) {
+  (void)lp;
+
+  /* Grid search over PCPRESC (0..7 -> div 1..128) and PCTOP (0..255):
+     pick the smallest f >= hz. */
+  uint32_t best_pr = 0U, best_top = 0U;
+  float best_f = 0.0f;
+  for (uint32_t pr = 0U; pr < 8U; pr++) {
+    float div = (float)(1UL << pr);
+    float ftop = (float)EFR32_EM23GRPACLK / (hz * div);   /* (1+PCTOP) needed */
+    if (ftop < 1.0f) {
+      continue;   /* hz above this prescaler's max -> handled by pr=0 */
+    }
+    uint32_t top = (uint32_t)(ftop + 0.5f) - 1U;
+    if (top > 255U) {
+      top = 255U;
+    }
+    float f = (float)EFR32_EM23GRPACLK / ((float)(top + 1U) * div);
+    if (f >= hz && (best_f == 0.0f || f < best_f)) {
+      best_f = f; best_pr = pr; best_top = top;
+    }
+  }
+  if (best_f == 0.0f) {   /* hz above grid max -> maximum rate */
+    best_pr = 0U; best_top = 0U;
+  }
+
+  volatile uint32_t sp = 4000000UL;
+  while (((LESENSE->SYNCBUSY & _LESENSE_SYNCBUSY_MASK) != 0U) && (--sp != 0U)) {}
+
+  uint32_t timctrl = LESENSE->TIMCTRL;
+  timctrl &= ~(_LESENSE_TIMCTRL_PCPRESC_MASK | _LESENSE_TIMCTRL_PCTOP_MASK);
+  timctrl |= (best_pr << _LESENSE_TIMCTRL_PCPRESC_SHIFT) & _LESENSE_TIMCTRL_PCPRESC_MASK;
+  timctrl |= (best_top << _LESENSE_TIMCTRL_PCTOP_SHIFT) & _LESENSE_TIMCTRL_PCTOP_MASK;
+  LESENSE->TIMCTRL = timctrl;
+}
+
 #if defined(EFR32_DMA_REQUIRED) || defined(__DOXYGEN__)
 
 /**
@@ -216,9 +294,29 @@ void lesense_lld_serve_interrupt(LESENSEDriver *lp) {
     }
   }
 
-  /* Individual channel hits (bits 0-15) are also captured in SCANRES. */
-  if (isr & 0xFFFFU) {
+  /* Channel hit flags (bits 0-15) — with SETIF=POSEDGE in CHx_INTERACT these
+     fire once per hit edge, usable as a first-pulse wakeup in autonomous
+     mode (callback == NULL). */
+  if ((isr & 0xFFFFU) != 0U) {
     lp->scanres = LESENSE->SCANRES;
+    if (lp->config && lp->config->hit_callback) {
+      lp->config->hit_callback(isr & 0xFFFFU, lp->config->hit_callback_arg);
+    }
+  }
+}
+
+void lesense_lld_set_hit_irq(LESENSEDriver *lp, bool enable) {
+  uint32_t chen = 0U;
+  if (lp->config != NULL) {
+    for (uint32_t i = 0; i < lp->config->num_channels && i < EFR32_LESENSE_MAX_CHANNELS; i++) {
+      chen |= (1UL << i);
+    }
+  }
+  if (enable) {
+    LESENSE->IEN_SET = chen;
+  }
+  else {
+    LESENSE->IEN_CLR = chen;
   }
 }
 

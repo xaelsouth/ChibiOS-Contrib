@@ -23,6 +23,11 @@
  */
 
 #include "hal.h"
+#include "hal_sysrtc_lld.h"
+
+#if (RTC_ALARMS > 0) || defined(__DOXYGEN__)
+static void rtc_lld_sysrtc_cb(efr32_sysrtc_evt_t evt, uint32_t value, void *arg);
+#endif
 
 #if (HAL_USE_RTC == TRUE) || defined(__DOXYGEN__)
 
@@ -55,6 +60,11 @@
 #endif
 
 #define EFR32_RTCCLK                (EFR32_BURTCCLK / EFR32_RTCCLK_DIV)
+
+/* COMP period in BURTCCLK ticks — the calendar tick (1 s at 32768 Hz).
+   Must divide 2^32 so the mod-2^32 COMP re-arm stays aligned across OF
+   wraps; 32768 = 2^15 does, 1000 (ULFRCO) does not — use LFXO/LFRCO. */
+#define EFR32_RTC_COMP_PERIOD       EFR32_RTCCLK
 
 #define EFR32_RTC_OVERFLOW_VALUE    ((_BURTC_CNT_CNT_MASK >> _BURTC_CNT_CNT_SHIFT) + 1UL)
 
@@ -234,6 +244,41 @@ __STATIC_INLINE void _rtc_lld_to_timespec(uint32_t tv_sec, uint32_t tv_msec, RTC
   return _rtc_lld_to_timespec_slow(tv_sec, tv_msec, timespec, dstflag);
 }
 
+/**
+ * @brief   Store the calendar anchor for a new time.
+ * @details BURTC is the backup-domain timekeeper only (the systick is
+ *          SYSRTC0/SYSTICKv2), so setting the calendar may freely restart
+ *          CNT: clear it, zero the overflow counter, store the anchor.
+ */
+__STATIC_INLINE void _rtc_lld_store_time(RTCDriver *rtcp, uint32_t tv_sec,
+                                         uint32_t tv_msec, uint32_t dstflag) {
+
+  syssts_t sts;
+
+  sts = osalSysGetStatusAndLockX();
+
+  /* Clear all counters resetting the overflow counter as well. */
+  BURTC->CNT_CLR = _BURTC_CNT_CNT_MASK;
+
+  rtcp->buram_state->ovf_counter = 0U;
+  rtcp->buram_state->comp_cnt = 0U;
+  rtcp->buram_state->tv_sec = tv_sec;
+  rtcp->buram_state->tv_msec = tv_msec;
+  rtcp->buram_state->dstflag = dstflag;
+
+  while ((BURTC->SYNCBUSY & _BURTC_SYNCBUSY_MASK) != 0U);
+
+  /* Re-anchor the COMP calendar tick (CNT was just cleared, comp_cnt = 0). */
+  BURTC->COMP = EFR32_RTC_COMP_PERIOD;
+  while ((BURTC->SYNCBUSY & BURTC_SYNCBUSY_COMP) != 0U);
+
+  if (rtcp->callback != NULL) {
+    rtcp->callback(rtcp, RTC_EVENT_TIME_SET);
+  }
+
+  osalSysRestoreStatusX(sts);
+}
+
 /*===========================================================================*/
 /* Driver interrupt handlers.                                                */
 /*===========================================================================*/
@@ -243,7 +288,6 @@ __STATIC_INLINE void _rtc_lld_to_timespec(uint32_t tv_sec, uint32_t tv_msec, RTC
  *
  * @isr
  */
-#if !defined(EFR32_ST_OWNS_BURTC) || (EFR32_ST_OWNS_BURTC == 0) || defined(__DOXYGEN__)
 OSAL_IRQ_HANDLER(EFR32_BURTC_HANDLER) {
 
   OSAL_IRQ_PROLOGUE();
@@ -252,10 +296,9 @@ OSAL_IRQ_HANDLER(EFR32_BURTC_HANDLER) {
 
   OSAL_IRQ_EPILOGUE();
 }
-#endif
 
 /**
- * @brief   BURTC interrupt event processing (shared with SYSTICKv4).
+ * @brief   BURTC interrupt event processing.
  *
  * @isr
  */
@@ -269,7 +312,7 @@ void rtc_lld_serve_interrupt(void) {
   if ((isr & _BURTC_IF_OF_MASK) == BURTC_IF_OF) {
     #if EFR32_RTC_USE_RTC1 == TRUE
     /* Increment overflow counter in order of tracking time. */
-    *(RTCD1.ovf_counter) += 1U;
+    RTCD1.buram_state->ovf_counter += 1U;
 
     if (RTCD1.callback != NULL) {
       RTCD1.callback(&RTCD1, RTC_EVENT_TS_OVF);
@@ -278,13 +321,15 @@ void rtc_lld_serve_interrupt(void) {
   }
 
   if ((isr & _BURTC_IF_COMP_MASK) == BURTC_IF_COMP) {
-    /* Disable alarm. */
-    BURTC->IEN_CLR = BURTC_IEN_COMP;
-
     #if EFR32_RTC_USE_RTC1 == TRUE
-    if (RTCD1.callback != NULL) {
-      RTCD1.callback(&RTCD1, RTC_EVENT_ALARM);
-    }
+    /* Calendar tick: one COMP period (EFR32_RTC_COMP_PERIOD = 1 s at 32768 Hz)
+       elapsed. Re-arm COMP from the BURAM software counter only — CNT reads
+       lag the real counter on this part, so the calendar never reads CNT.
+       With period = 2^15 the mod-2^32 relation COMP = comp_cnt*period stays
+       aligned across OF wraps. */
+    RTCD1.buram_state->comp_cnt += 1U;
+    while ((BURTC->SYNCBUSY & BURTC_SYNCBUSY_COMP) != 0U) { }
+    BURTC->COMP = RTCD1.buram_state->comp_cnt * EFR32_RTC_COMP_PERIOD;
     #endif
   }
 }
@@ -307,11 +352,19 @@ void rtc_lld_init(void) {
   /* Callback initially disabled. */
   RTCD1.callback = NULL;
 
-  /* Get data from backup RAM which survives restart. */
-  RTCD1.ovf_counter = buramAllocateAtI(&BURAMD1, 0, 4);
-  RTCD1.tv_sec = buramAllocateAtI(&BURAMD1, 4, 4);
-  RTCD1.tv_msec = buramAllocateAtI(&BURAMD1, 8, 4);
-  RTCD1.dstflag = buramAllocateAtI(&BURAMD1, 12, 4);
+  /* Get the persistent state from backup RAM, which survives restart.
+     One allocation for the whole efr32_rtc_buram_state_t at
+     EFR32_RTC_BURAM_BASE — the BURAM bitmap marks the whole chunk. */
+  RTCD1.buram_state = buramAllocateAtI(&BURAMD1, EFR32_RTC_BURAM_BASE,
+                                       sizeof(efr32_rtc_buram_state_t));
+  osalDbgCheck(RTCD1.buram_state != NULL);
+
+  #if (RTC_ALARMS > 0) && !defined(__DOXYGEN__)
+  /* Alarm channel lives on SYSRTC CMP1. sysrtc_lld_start() is a no-op for
+     the counter when SYSTICKv2 already started it; it only registers the
+     callback (CMP1/CAP0 channels are left alone). */
+  sysrtc_lld_start(&SYSRTCD1, rtc_lld_sysrtc_cb, NULL);
+  #endif
 #endif
 
   /* Enable clock. */
@@ -336,8 +389,10 @@ void rtc_lld_init(void) {
   if ((BURTC->EN & _BURTC_EN_MASK) != BURTC_EN_EN) {
 
     /* Note that the CFG register can only be written when BURTC
-       is disabled. */
-    BURTC->CFG = (BURTC->CFG & ~_BURTC_CFG_CNTPRESC_MASK) | EFR32_BURTC_CFG_CNTPRESC;
+       is disabled. DEBUGRUN keeps the counter running while the
+       debugger has the CPU halted (RM 16.3.3). */
+    BURTC->CFG = (BURTC->CFG & ~(_BURTC_CFG_CNTPRESC_MASK | _BURTC_CFG_DEBUGRUN_MASK))
+                 | EFR32_BURTC_CFG_CNTPRESC | BURTC_CFG_DEBUGRUN;
 
     /* Enable BURTC. */
     BURTC->EN_SET = BURTC_EN_EN;
@@ -346,23 +401,46 @@ void rtc_lld_init(void) {
     BURTC->CNT_CLR = _BURTC_CNT_CNT_MASK;
 
     #if EFR32_RTC_USE_RTC1 == TRUE
-    *(RTCD1.ovf_counter) = 0U;
-    *(RTCD1.tv_sec) = 0U;
-    *(RTCD1.tv_msec) = 0U;
-    *(RTCD1.dstflag) = 0U;
+    RTCD1.buram_state->ovf_counter = 0U;
+    RTCD1.buram_state->comp_cnt = 0U;
+    RTCD1.buram_state->tv_sec = 0U;
+    RTCD1.buram_state->tv_msec = 0U;
+    RTCD1.buram_state->dstflag = 0U;
+    RTCD1.buram_state->magic = EFR32_RTC_BURAM_MAGIC;
     #endif
+
+    /* Arm the COMP calendar tick (CNT was just cleared, comp_cnt = 0). */
+    BURTC->COMP = EFR32_RTC_COMP_PERIOD;
+    while ((BURTC->SYNCBUSY & BURTC_SYNCBUSY_COMP) != 0U);
 
     /* Clear interrupt flags. */
     BURTC->IF_CLR = _BURTC_IF_MASK;
 
-    /* Enable interrupts. */
+    /* Enable interrupts: OF (64-bit extension) + COMP (calendar tick). */
     BURTC->IEN_CLR = _BURTC_IEN_MASK;
-    BURTC->IEN_SET = BURTC_IEN_OF;
+    BURTC->IEN_SET = BURTC_IEN_OF | BURTC_IEN_COMP;
   }
   else {
 
-    /* Clear interrupt flags. */
+    /* BURTC was already running (warm reset): the backup-domain state in
+       BURAM survives, but it may be garbage after a power-on of the backup
+       domain — validate it with the magic word and re-anchor if invalid.
+       CNT itself keeps counting, only the calendar anchor is reset. */
+    #if EFR32_RTC_USE_RTC1 == TRUE
+    if (RTCD1.buram_state->magic != EFR32_RTC_BURAM_MAGIC) {
+      RTCD1.buram_state->ovf_counter = 0U;
+      RTCD1.buram_state->comp_cnt = 0U;
+      RTCD1.buram_state->tv_sec = 0U;
+      RTCD1.buram_state->tv_msec = 0U;
+      RTCD1.buram_state->dstflag = 0U;
+      RTCD1.buram_state->magic = EFR32_RTC_BURAM_MAGIC;
+    }
+    #endif
+
+    /* Clear interrupt flags and make sure both calendar interrupts are
+       enabled (backup-domain IEN survives warm resets, but be explicit). */
     BURTC->IF_CLR = _BURTC_IF_MASK;
+    BURTC->IEN_SET = BURTC_IEN_OF | BURTC_IEN_COMP;
 
     /* If BURTC was enabled before, the interrupts ae still enabled
        but inactive because BURTC is not started yet. */
@@ -372,13 +450,12 @@ void rtc_lld_init(void) {
   BURTC->CMD_SET = BURTC_CMD_START;
   while ((BURTC->SYNCBUSY & _BURTC_SYNCBUSY_MASK) != 0U);
 
-  /* IRQ vectors permanently assigned to this driver.*/
+  /* IRQ vectors permanently assigned to this driver. */
   nvicEnableVector(EFR32_BURTC_NUMBER, EFR32_BURTC_PRIORITY);
 }
 
 __STATIC_INLINE void rtc_lld_set_time_slow(RTCDriver* rtcp, const RTCDateTime* timespec) {
 
-  syssts_t sts;
   uint32_t tv_sec, tv_msec;
 
   /* Number of leap corrections to apply up to end of last year. */
@@ -407,30 +484,11 @@ __STATIC_INLINE void rtc_lld_set_time_slow(RTCDriver* rtcp, const RTCDateTime* t
   tv_sec = day * 86400 + timespec->millisecond / 1000;
   tv_msec = timespec->millisecond % 1000;
 
-  /* Entering a reentrant critical zone. */
-  sts = osalSysGetStatusAndLockX();
-
-  /* Clear all counters resetting the overflow counter as well. */
-  BURTC->CNT_CLR = _BURTC_CNT_CNT_MASK;
-
-  *(rtcp->ovf_counter) = 0U;
-  *(rtcp->tv_sec) = tv_sec;
-  *(rtcp->tv_msec) = tv_msec;
-  *(rtcp->dstflag) = timespec->dstflag;
-
-  while ((BURTC->SYNCBUSY & _BURTC_SYNCBUSY_MASK) != 0U);
-
-  if (rtcp->callback != NULL) {
-    rtcp->callback(rtcp, RTC_EVENT_TIME_SET);
-  }
-
-/* Leaving a reentrant critical zone.*/
-  osalSysRestoreStatusX(sts);
+  _rtc_lld_store_time(rtcp, tv_sec, tv_msec, timespec->dstflag);
 }
 
 __STATIC_INLINE void rtc_lld_set_time_approx(RTCDriver *rtcp, const RTCDateTime *timespec) {
 
-  syssts_t sts;
   uint32_t tv_sec, tv_msec;
 
   int year = timespec->year;
@@ -448,25 +506,7 @@ __STATIC_INLINE void rtc_lld_set_time_approx(RTCDriver *rtcp, const RTCDateTime 
   tv_sec = day * 86400 + timespec->millisecond / 1000;
   tv_msec = timespec->millisecond % 1000;
 
-  /* Entering a reentrant critical zone. */
-  sts = osalSysGetStatusAndLockX();
-
-  /* Clear all counters resetting the overflow counter as well. */
-  BURTC->CNT_CLR = _BURTC_CNT_CNT_MASK;
-
-  *(rtcp->ovf_counter) = 0U;
-  *(rtcp->tv_sec) = tv_sec;
-  *(rtcp->tv_msec) = tv_msec;
-  *(rtcp->dstflag) = timespec->dstflag;
-
-  while ((BURTC->SYNCBUSY & _BURTC_SYNCBUSY_MASK) != 0U);
-
-  if (rtcp->callback != NULL) {
-    rtcp->callback(rtcp, RTC_EVENT_TIME_SET);
-  }
-
-/* Leaving a reentrant critical zone.*/
-  osalSysRestoreStatusX(sts);
+  _rtc_lld_store_time(rtcp, tv_sec, tv_msec, timespec->dstflag);
 }
 
 /**
@@ -496,33 +536,46 @@ void rtc_lld_set_time(RTCDriver *rtcp, const RTCDateTime *timespec) {
 void rtc_lld_get_time(RTCDriver* rtcp, RTCDateTime* timespec) {
 
   syssts_t sts;
-  uint32_t cnt, cnt2;
-  uint32_t ovf_counter, tv_sec, tv_msec, dstflag;
+  uint32_t ovf_counter, comp_cnt, comp_cnt2;
+  uint32_t tv_sec, tv_msec, dstflag;
 
   /* Entering a reentrant critical zone.*/
   sts = osalSysGetStatusAndLockX();
 
-  /* Read counter, then overflow counter, then counter again.
-     If the counter wrapped between the two reads (cnt2 < cnt), the
-     overflow counter was incremented after we read it — re-read it. */
+  /* Seconds come from BURAM state only (written from ISR context):
+     ovf_counter from the OF interrupt, comp_cnt from the COMP interrupt —
+     never from CNT, whose reads lag the real counter when the LF domain
+     sits idle. Sub-second ms (if EFR32_RTC_HAS_SUBSECONDS) comes from one
+     CNT read — safe here because the 1 Hz COMP tick keeps the LF sync path
+     warm (verified on target: reads then track the real 32768 Hz rate).
+     Re-read if a COMP fired mid-read so seconds and ms stay consistent. */
   do {
-    cnt = BURTC->CNT;
-    ovf_counter = *(rtcp->ovf_counter);
-    cnt2 = BURTC->CNT;
-  } while (cnt2 < cnt);
+    ovf_counter = rtcp->buram_state->ovf_counter;
+    comp_cnt    = rtcp->buram_state->comp_cnt;
+#if EFR32_RTC_HAS_SUBSECONDS
+    uint32_t cnt = BURTC->CNT;
+#endif
+    comp_cnt2   = rtcp->buram_state->comp_cnt;
+#if EFR32_RTC_HAS_SUBSECONDS
+    if (comp_cnt2 == comp_cnt) {
+      tv_msec = rtcp->buram_state->tv_msec + (cnt % EFR32_RTCCLK) * 1000U / EFR32_RTCCLK;
+    } else {
+      tv_msec = rtcp->buram_state->tv_msec;
+    }
+#else
+    tv_msec = rtcp->buram_state->tv_msec;
+#endif
+  } while (comp_cnt2 != comp_cnt);
 
-  tv_sec = *(rtcp->tv_sec);
-  tv_msec = *(rtcp->tv_msec);
-  dstflag = *(rtcp->dstflag);
+  tv_sec  = rtcp->buram_state->tv_sec;
+  dstflag = rtcp->buram_state->dstflag;
 
   /* Leaving a reentrant critical zone.*/
   osalSysRestoreStatusX(sts);
 
   tv_sec += (ovf_counter * EFR32_RTC_OVERFLOW_INTERVAL) +
             (ovf_counter * EFR32_RTC_OVERFLOW_INTERVAL_REMAINDER) / EFR32_RTCCLK +
-            (cnt / EFR32_RTCCLK);
-
-  tv_msec += (cnt % EFR32_RTCCLK * 1000U) / EFR32_RTCCLK;
+            comp_cnt;
 
   tv_sec += tv_msec / 1000U;
   tv_msec = tv_msec % 1000U;
@@ -530,103 +583,6 @@ void rtc_lld_get_time(RTCDriver* rtcp, RTCDateTime* timespec) {
   _rtc_lld_to_timespec(tv_sec, tv_msec, timespec, dstflag);
 }
 
-#if (RTC_ALARMS > 0) || defined(__DOXYGEN__)
-/**
- * @brief   Set alarm time.
- * @note    Default value after BKP domain reset for both comparators is 0.
- * @note    Function does not performs any checks of alarm time validity.
- * @note    The function can be called from any context.
- *
- * @param[in] rtcp      pointer to RTC driver structure.
- * @param[in] alarm     alarm identifier. Can only be 0.
- * @param[in] alarmspec pointer to a @p RTCAlarm structure.
- *
- * @notapi
- */
-void rtc_lld_set_alarm(RTCDriver* rtcp,
-                       rtcalarm_t alarm,
-                       const RTCAlarm* alarmspec) {
-
-  (void)rtcp;
-  syssts_t sts;
-  uint32_t cnt;
-
-  osalDbgAssert(alarm == 0, "unknown alarm");
-
-  if (alarm == 0) {
-
-    /* Entering a reentrant critical zone.*/
-    sts = osalSysGetStatusAndLockX();
-
-    if (alarmspec != NULL) {
-      /* Enable alarm. */
-
-      cnt = BURTC->CNT;
-
-      /* Can overflow but don't care. */
-      cnt += (alarmspec->tv_sec * EFR32_RTCCLK) +
-             (alarmspec->tv_usec * EFR32_RTCCLK) / 1000000U;
-
-      BURTC->COMP = cnt;
-
-      /* Enable alarm. */
-      BURTC->IEN_SET = BURTC_IEN_COMP;
-    }
-    else {
-      /* Disable alarm. */
-      BURTC->IEN_CLR = BURTC_IEN_COMP;
-    }
-
-    /* Clear alarm interrupt flag. */
-    BURTC->IF_CLR = BURTC_IF_COMP;
-
-    /* Leaving a reentrant critical zone.*/
-    osalSysRestoreStatusX(sts);
-  }
-}
-
-/**
- * @brief   Get alarm time.
- * @note    The function can be called from any context.
- *
- * @param[in] rtcp       pointer to RTC driver structure
- * @param[in] alarm      alarm identifier
- * @param[out] alarmspec pointer to a @p RTCAlarm structure
- *
- * @notapi
- */
-void rtc_lld_get_alarm(RTCDriver* rtcp,
-                       rtcalarm_t alarm,
-                       RTCAlarm* alarmspec) {
-
-  (void)rtcp;
-  syssts_t sts;
-  uint32_t cnt, comp;
-
-  if (alarm == 0) {
-    /* Entering a reentrant critical zone.*/
-    sts = osalSysGetStatusAndLockX();
-
-    comp = BURTC->COMP;
-
-    cnt = BURTC->CNT;
-
-    /* Leaving a reentrant critical zone.*/
-    osalSysRestoreStatusX(sts);
-
-    uint32_t diff_comp_cnt = comp - cnt;
-
-    if (diff_comp_cnt > 0U) {
-      alarmspec->tv_sec = diff_comp_cnt / EFR32_RTCCLK;
-      alarmspec->tv_usec = (diff_comp_cnt % EFR32_RTCCLK * 1000000U) / EFR32_RTCCLK;
-    }
-    else {
-      alarmspec->tv_sec = 0;
-      alarmspec->tv_usec = 0;
-    }
-  }
-}
-#endif /* RTC_ALARMS > 0 */
 
 /**
  * @brief   Enables or disables RTC callbacks.
@@ -639,6 +595,100 @@ void rtc_lld_get_alarm(RTCDriver* rtcp,
  *
  * @notapi
  */
+
+#if (RTC_ALARMS > 0) || defined(__DOXYGEN__)
+#if !defined(EFR32_SYSRTC_USE_SYSRTC) || (EFR32_SYSRTC_USE_SYSRTC == 0)
+#error "BURTCv1 alarms are implemented on SYSRTC CMP1 — define EFR32_SYSRTC_USE_SYSRTC TRUE"
+#endif
+
+/**
+ * @brief   SYSRTC CMP1 event -> RTC alarm callback.
+ * @details CMP0/OVF of SYSRTC group 0 belong to SYSTICKv2; CMP1 is the RTC
+ *          alarm. The SEQ vector is shared: SYSTICKv2 forwards to
+ *          sysrtc_lld_serve_interrupt(), which calls this.
+ *
+ * @isr
+ */
+static void rtc_lld_sysrtc_cb(efr32_sysrtc_evt_t evt, uint32_t value, void *arg) {
+  (void)value;
+  (void)arg;
+
+  if (evt == EFR32_SYSRTC_EVT_CMP1) {
+    /* One-shot: disable the compare channel. */
+    sysrtc_lld_disable_compare(&SYSRTCD1, 1U);
+
+    #if EFR32_RTC_USE_RTC1 == TRUE
+    if (RTCD1.callback != NULL) {
+      RTCD1.callback(&RTCD1, RTC_EVENT_ALARM);
+    }
+    #endif
+  }
+}
+
+/**
+ * @brief   Set alarm time (relative offset from now).
+ * @details Implemented on SYSRTC CMP1: the compare value is
+ *          CNT + offset, where CNT ticks at CH_CFG_ST_FREQUENCY (the
+ *          SYSTICKv2/SYSRTC tick rate).
+ *
+ * @param[in] rtcp       pointer to RTC driver structure
+ * @param[in] alarm      alarm number, must be 0
+ * @param[in] alarmspec  pointer to an @p RTCAlarm structure, NULL to disable
+ *
+ * @notapi
+ */
+void rtc_lld_set_alarm(RTCDriver* rtcp, rtcalarm_t alarm,
+                       const RTCAlarm* alarmspec) {
+  syssts_t sts;
+
+  (void)rtcp;
+  osalDbgAssert(alarm == 0, "unknown alarm");
+
+  /* Entering a reentrant critical zone.*/
+  sts = osalSysGetStatusAndLockX();
+
+  if (alarmspec != NULL) {
+    uint32_t cnt = sysrtc_lld_get_counter();
+    uint32_t delta = alarmspec->tv_sec * CH_CFG_ST_FREQUENCY +
+                     (uint32_t)(((uint64_t)alarmspec->tv_usec * CH_CFG_ST_FREQUENCY) / 1000000ULL);
+    sysrtc_lld_set_compare(&SYSRTCD1, 1U, cnt + delta);   /* wraps naturally */
+    sysrtc_lld_enable_compare(&SYSRTCD1, 1U);
+  }
+  else {
+    sysrtc_lld_disable_compare(&SYSRTCD1, 1U);
+  }
+
+  /* Leaving a reentrant critical zone.*/
+  osalSysRestoreStatusX(sts);
+}
+
+/**
+ * @brief   Get alarm time (remaining offset from now).
+ *
+ * @notapi
+ */
+void rtc_lld_get_alarm(RTCDriver* rtcp, rtcalarm_t alarm,
+                       RTCAlarm* alarmspec) {
+  syssts_t sts;
+  uint32_t cnt, comp;
+
+  (void)rtcp;
+  osalDbgAssert(alarm == 0, "unknown alarm");
+
+  sts = osalSysGetStatusAndLockX();
+
+  comp = sysrtc_lld_get_compare(&SYSRTCD1, 1U);
+  cnt  = sysrtc_lld_get_counter();
+
+  osalSysRestoreStatusX(sts);
+
+  uint32_t diff = comp - cnt;   /* wraps naturally */
+
+  alarmspec->tv_sec  = diff / CH_CFG_ST_FREQUENCY;
+  alarmspec->tv_usec = (uint32_t)(((uint64_t)(diff % CH_CFG_ST_FREQUENCY) * 1000000ULL) / CH_CFG_ST_FREQUENCY);
+}
+#endif /* RTC_ALARMS > 0 */
+
 void rtc_lld_set_callback(RTCDriver* rtcp, rtccb_t callback) {
 
   syssts_t sts;

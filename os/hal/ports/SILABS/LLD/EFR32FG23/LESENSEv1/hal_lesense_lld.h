@@ -51,6 +51,17 @@
 #define EFR32_LESENSE_EX_LOW          LESENSE_CH_INTERACT_EXMODE_LOW
 #define EFR32_LESENSE_EX_DACOUT       LESENSE_CH_INTERACT_EXMODE_DACOUT
 
+/* Decoder control: count mode pulses DECOUT0 on every count-up event
+   (STx_ARC with PRSACT=UP) and DECOUT1 with the direction — route DECOUT0
+   via PRS to PCNT to count sensor hits fully autonomously, no CPU IRQ. */
+#define EFR32_LESENSE_DEC_PRSCNT      LESENSE_DECCTRL_PRSCNT
+
+/* Convenience value for STx_ARC.PRSACT in count mode. */
+#define EFR32_LESENSE_ARC_COUNT_UP    LESENSE_ST_ARC_PRSACT_UP
+
+/** Number of decoder FSM arcs (ST0..ST63). */
+#define EFR32_LESENSE_MAX_ARCS        64
+
 /*===========================================================================*/
 /* Driver pre-compile time settings.                                         */
 /*===========================================================================*/
@@ -108,14 +119,41 @@ typedef struct {
   uint32_t  scanmode;     /**< EFR32_LESENSE_SCAN_*. */
   uint32_t  timctrl;      /**< TIMCTRL value (scan frequency, startup, etc.). */
   uint32_t  perctrl;      /**< PERCTRL value (ACMP modes, warmup, etc.). */
+  uint32_t  prsctrl;      /**< PRSCTRL value (DECCMP PRS output enable/mask/val;
+                               the decoder DECOUT0..2 producers are driven by the
+                               decoder arcs, see arcs[] below). */
+  uint32_t  decctrl;      /**< DECCTRL value (decoder control), e.g.
+                               EFR32_LESENSE_DEC_PRSCNT for count mode.
+                               0 = reset default (decoder on, no count mode). */
+  const uint32_t *arcs;   /**< Decoder FSM arcs: ST[0..num_arcs-1].ARC values,
+                               NULL = leave arcs at reset. Example for counting
+                               channel-0 hits: arc0 = SCOMP(1) | SMASK(0xE) |
+                               CURSTATE(0) | PRSACT(EFR32_LESENSE_ARC_COUNT_UP)
+                               | NEXTSTATE(0) — every ch0 hit pulses DECOUT0. */
+  uint8_t   num_arcs;     /**< Number of valid entries in arcs (0..64). */
   uint8_t   num_channels; /**< Number of active channels (1-16). */
   LESENSEChannelConfig channels[EFR32_LESENSE_MAX_CHANNELS];
   /**
    * @brief   Callback invoked on scan complete (channel hit or buffer full).
    * @param[in] result  SCANRES register value (bitmask of hit channels).
+   * @note    If NULL, no interrupt is enabled at all: the driver runs fully
+   *          autonomously in EM2 and per-scan detection is meant to be
+   *          consumed via the decoder PRS outputs (arcs[]/decctrl), e.g.
+   *          DECOUT0 -> PRS -> PCNT. This avoids one CPU wakeup per scan.
    */
   void (*callback)(uint32_t scanres, void *arg);
   void     *callback_arg;
+  /**
+   * @brief   Callback invoked from ISR when a channel hit flag fires
+   *          (CHx_INTERACT.SETIF, e.g. POSEDGE = once per hit edge).
+   * @param[in] hits    bitmask of hit channels (IF & 0xFFFF).
+   * @note    Independent of callback: with callback == NULL and this set,
+   *          only the channel-hit IEN bits are enabled (no per-scan
+   *          SCANDONE IRQ). Use lesense_lld_set_hit_irq() to mask/unmask
+   *          at runtime (e.g. self-mask on the first hit of a burst).
+   */
+  void (*hit_callback)(uint32_t hits, void *arg);
+  void     *hit_callback_arg;
 } LESENSEConfig;
 
 typedef struct {
@@ -142,6 +180,8 @@ extern "C" {
   void lesense_lld_start_scan(LESENSEDriver *lp);
   void lesense_lld_stop_scan(LESENSEDriver *lp);
   uint32_t lesense_lld_get_scanres(LESENSEDriver *lp);
+  void lesense_lld_set_scan_hz(LESENSEDriver *lp, float hz);
+  void lesense_lld_set_hit_irq(LESENSEDriver *lp, bool enable);
   void lesense_lld_start_fifo_dma(LESENSEDriver *lp, uint32_t *buf, size_t n);
   void lesense_lld_stop_fifo_dma(LESENSEDriver *lp);
   void lesense_lld_serve_interrupt(LESENSEDriver *lp);

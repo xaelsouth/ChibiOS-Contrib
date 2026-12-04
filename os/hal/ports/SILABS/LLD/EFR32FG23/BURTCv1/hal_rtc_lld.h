@@ -18,6 +18,28 @@
  * @file    hal_rtc_lld.h
  * @brief   EFR32 RTC subsystem low level driver header.
  *
+ * @details BURTC is used as the backup-domain calendar/timekeeper (the
+ *          system tick is SYSRTC, see SYSTICKv2). The calendar is driven
+ *          driven by interrupts: COMP fires every EFR32_RTC_COMP_PERIOD
+ *          ticks (1 s at 32768 Hz) and increments comp_cnt in BURAM; OF
+ *          fires on the 2^32 wrap and increments ovf_counter (64-bit
+ *          extension). Seconds come from BURAM only. If
+ *          EFR32_RTC_HAS_SUBSECONDS is TRUE, the millisecond field is taken
+ *          from one CNT read (safe because the 1 Hz COMP tick keeps the
+ *          LF sync path warm); otherwise resolution is 1 s.
+ *          The single alarm channel
+ *          (EFR32_RTC_NUM_ALARMS = 1) is implemented on SYSRTC CMP1,
+ *          because BURTC's only COMP is owned by the calendar tick; CMP0
+ *          of SYSRTC is the system tick (SYSTICKv2). Requires
+ *          EFR32_SYSRTC_USE_SYSRTC=TRUE.
+ *
+ *          Rationale: on EFR32FG23B010, reads of BURTC->CNT can return a
+ *          stale value that lags the real counter (observed: reads advance
+ *          only ~0.4% of the true 32768 Hz rate, while the OF interrupt
+ *          timing proves the counter itself runs at exactly 32768 Hz; CNT
+ *          writes and the OF/COMP interrupts are exact). Driving the
+ *          calendar from the COMP interrupt sidesteps this completely.
+ *
  * @addtogroup RTC
  * @{
  */
@@ -91,7 +113,6 @@ typedef enum {
  * @brief   Type of a generic RTC callback.
  */
 typedef void (*rtccb_t)(RTCDriver* rtcp, rtcevent_t evt);
-#endif
 
 #if (RTC_ALARMS > 0) || defined(__DOXYGEN__)
 /**
@@ -102,15 +123,49 @@ typedef struct {
   uint32_t tv_usec; /**< Microseconds. */
 } RTCAlarm;
 #endif
+#endif
+
+
+/**
+ * @brief   Persistent RTC driver state kept in backup RAM.
+ * @details Allocated as one chunk at EFR32_RTC_BURAM_BASE inside the BURAM1
+ *          block (32 bytes), so the BURAM allocation bitmap marks the whole
+ *          region at once and no magic per-field offsets are needed.
+ */
+typedef struct {
+  /*
+   * Every member is volatile on purpose (CMSIS-style: the qualifier lives
+   * on the data, not on the pointer): this struct lives in BURAM, which is
+   * shared between contexts and persists across resets/EM4 —
+   *   - ovf_counter is incremented in the BURTC interrupt
+   *     (rtc_lld_serve_interrupt) while rtc_lld_get_time reads it from
+   *     thread context between two CNT reads; without volatile the
+   *     compiler could cache it in a register and miss an overflow;
+   *   - tv_sec/tv_msec/dstflag may also be written by a previous firmware
+   *     run or the bootloader, i.e. the memory can change behind the
+   *     compiler's back.
+   * Member-level volatile keeps the accesses volatile no matter how the
+   * struct is reached (even through a non-volatile pointer cast).
+   */
+  volatile uint32_t magic;        /**< EFR32_RTC_BURAM_MAGIC when initialized. */
+  volatile uint32_t ovf_counter;  /**< BURTC overflow counter (high word of the 64-bit tick). */
+  volatile uint32_t comp_cnt;     /**< COMP ticks elapsed since anchor (calendar seconds). */
+  volatile uint32_t tv_sec;       /**< Calendar anchor: seconds since RTC_BASE_YEAR. */
+  volatile uint32_t tv_msec;      /**< Calendar anchor: millisecond remainder. */
+  volatile uint32_t dstflag;      /**< DST flag. */
+} efr32_rtc_buram_state_t;
+
+/** Value of efr32_rtc_buram_state_t.magic when the state is initialized. */
+#define EFR32_RTC_BURAM_MAGIC   0x52544331UL   /* "RTC1" */
+
+/** Byte offset of the RTC state inside BURAM1. */
+#define EFR32_RTC_BURAM_BASE    0U
 
 /**
  * @brief   Implementation-specific @p RTCDriver fields.
  */
 #define rtc_lld_driver_fields                                                     \
-  volatile uint32_t        *ovf_counter;  /**< BURTC overflow counter. */         \
-  volatile uint32_t        *tv_sec;       /**< Seconds since RTC_BASE_YEAR.. */   \
-  volatile uint32_t        *tv_msec;      /**< .. and additional milliseconds. */ \
-  volatile uint32_t        *dstflag;      /**< Keep DST flag. */                  \
+  volatile efr32_rtc_buram_state_t *buram_state; /**< Persistent state in BURAM. */ \
   rtccb_t                  callback       /**< Callback function. */
 
 /*===========================================================================*/
@@ -130,7 +185,7 @@ extern "C"
 {
 #endif
 void rtc_lld_init(void);
-void rtc_lld_serve_interrupt(void);   /* shared with SYSTICKv4 (BURTC systick) */
+void rtc_lld_serve_interrupt(void);
 void rtc_lld_set_time(RTCDriver* rtcp, const RTCDateTime* timespec);
 void rtc_lld_get_time(RTCDriver* rtcp, RTCDateTime* timespec);
 #if RTC_ALARMS > 0

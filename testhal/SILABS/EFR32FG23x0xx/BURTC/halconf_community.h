@@ -17,8 +17,6 @@
 #ifndef HALCONF_COMMUNITY_H
 #define HALCONF_COMMUNITY_H
 
-#define HAL_USE_SYSRTC                   TRUE
-
 /**
  * @brief   Enables the community overlay.
  */
@@ -139,17 +137,8 @@
 #define BURAM_USE_BURAM1            FALSE
 #endif
 
-#if !defined(BURAM_USE_BURAM2) || defined(__DOXYGEN__)
-#define BURAM_USE_BURAM2            FALSE
-#endif
 
-#if !defined(BURAM_USE_BURAM3) || defined(__DOXYGEN__)
-#define BURAM_USE_BURAM3            FALSE
-#endif
 
-#if !defined(BURAM_USE_BURAM4) || defined(__DOXYGEN__)
-#define BURAM_USE_BURAM4            FALSE
-#endif
 
 /*===========================================================================*/
 /* FSMCNAND driver related settings.                                         */
@@ -210,6 +199,10 @@
  * @note    Disabling this option saves both code and data space.
  */
 #define EEPROM_USE_EE25XX FALSE
+
+/* RTC alarm lives on SYSRTC CMP1 (BURTC COMP is the calendar tick). */
+#define EFR32_SYSRTC_USE_SYSRTC    TRUE
+#define EFR32_ST_USE_SYSRTC        TRUE   /* pull in SYSRTCv1 LLD (CMP1 alarm) */
 
 #endif /* HALCONF_COMMUNITY_H */
 

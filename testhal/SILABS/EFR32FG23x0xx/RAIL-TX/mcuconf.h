@@ -83,7 +83,6 @@
  * ST driver system settings.
  */
 #define EFR32_ST_IRQ_PRIORITY               4
-#define EFR32_ST_USE_TIMER                  1
 
 /*
  * GPIO driver system settings.
@@ -117,9 +116,6 @@
  * BURAM driver system settings.
  */
 #define BURAM_USE_BURAM1                    TRUE
-#define BURAM_USE_BURAM2                    FALSE
-#define BURAM_USE_BURAM3                    FALSE
-#define BURAM_USE_BURAM4                    FALSE
 
 /*
  * DAC driver system settings.

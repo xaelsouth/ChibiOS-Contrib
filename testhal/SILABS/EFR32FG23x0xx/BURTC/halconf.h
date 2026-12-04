@@ -52,7 +52,7 @@
  *          RTC driver to keep the overflow counter across resets).
  */
 #if !defined(HAL_USE_BURAM) || defined(__DOXYGEN__)
-#define HAL_USE_BURAM                       FALSE
+#define HAL_USE_BURAM                       TRUE
 #endif
 
 /**
@@ -143,7 +143,7 @@
  * @brief   Enables the RTC subsystem.
  */
 #if !defined(HAL_USE_RTC) || defined(__DOXYGEN__)
-#define HAL_USE_RTC                         FALSE
+#define HAL_USE_RTC                         TRUE
 #endif
 
 /**
