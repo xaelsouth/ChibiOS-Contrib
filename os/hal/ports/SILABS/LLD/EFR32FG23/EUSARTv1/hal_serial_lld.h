@@ -71,6 +71,18 @@ typedef struct hal_serial_config {
    */
   uint32_t                  speed;
   /* End of the mandatory fields.*/
+  /**
+   * @brief   IrDA HF config (EUSART only, 0=disabled).
+   */
+  uint32_t                  irhfcg;
+  /**
+   * @brief   IrDA LF config (EUSART only, 0=disabled).
+   */
+  uint32_t                  irlfcfg;
+  /**
+   * @brief   IrDA control: 0=none, 1=HF, 2=LF, 3=AUTO.
+   */
+  uint32_t                  irctrl;
 } SerialConfig;
 
 /**
@@ -88,7 +100,11 @@ typedef struct hal_serial_config {
   uint8_t                   ib[SERIAL_BUFFERS_SIZE];                        \
   /* Output circular buffer.*/                                              \
   uint8_t                   ob[SERIAL_BUFFERS_SIZE];                        \
-  /* End of the mandatory fields.*/
+  /* End of the mandatory fields.*/                                         \
+  /* Pointer to the USART registers block.*/                                \
+  void                     *usart;                                          \
+  /* Clock frequency for the associated USART.*/                            \
+  uint32_t                  clock;
 
 /*===========================================================================*/
 /* Driver macros.                                                            */
@@ -108,6 +124,7 @@ extern "C" {
   void sd_lld_init(void);
   void sd_lld_start(SerialDriver *sdp, const SerialConfig *config);
   void sd_lld_stop(SerialDriver *sdp);
+  void sd_lld_serve_interrupt(SerialDriver *sdp);
 #ifdef __cplusplus
 }
 #endif

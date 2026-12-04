@@ -1,0 +1,196 @@
+/*
+    ChibiOS - Copyright (C) 2026 Xael South
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+/**
+ * @file    LESENSEv1/hal_lesense_lld.c
+ * @brief   LESENSE low-level driver source.
+ *
+ * @details LESENSE autonomously scans sensor channels in EM2/EM3.
+ *          For a water meter with a rotating disc + metal element:
+ *          use one channel in inductive mode (LC sensor) - the metal
+ *          element passing over the coil changes the resonant frequency,
+ *          which LESENSE detects as a count change above threshold.
+ *
+ * @addtogroup LESENSE
+ * @{
+ */
+
+#include "hal.h"
+
+#if EFR32_LESENSE_USE_LESENSE || defined(__DOXYGEN__)
+
+#if !defined(EFR32_DMA_REQUIRED)
+#define EFR32_DMA_REQUIRED
+#endif
+
+/*===========================================================================*/
+/* Driver exported variables.                                                */
+/*===========================================================================*/
+
+LESENSEDriver LESENSED1;
+
+/*===========================================================================*/
+/* Driver interrupt handler.                                                 */
+/*===========================================================================*/
+
+OSAL_IRQ_HANDLER(EFR32_LESENSE_HANDLER) {
+  OSAL_IRQ_PROLOGUE();
+  lesense_lld_serve_interrupt(&LESENSED1);
+  OSAL_IRQ_EPILOGUE();
+}
+
+/*===========================================================================*/
+/* Driver exported functions.                                                */
+/*===========================================================================*/
+
+void lesense_lld_init(void) {
+  LESENSED1.state = LESENSE_STOP;
+  LESENSED1.config = NULL;
+  LESENSED1.scanres = 0;
+  LESENSED1.dma = NULL;
+}
+
+void lesense_lld_start(LESENSEDriver *lp, const LESENSEConfig *cfg) {
+  uint32_t chen = 0;
+
+  lp->config = cfg;
+
+  /* Enable bus clock. */
+  CMU->CLKEN0_SET = CMU_CLKEN0_LESENSE;
+
+  /* Enable LESENSE. */
+  LESENSE->EN_SET = LESENSE_EN_EN;
+
+  /* Configure scan mode. */
+  LESENSE->CFG = (LESENSE->CFG & ~_LESENSE_CFG_SCANMODE_MASK) |
+                (cfg->scanmode & _LESENSE_CFG_SCANMODE_MASK);
+
+  /* Timing, peripheral control. */
+  LESENSE->TIMCTRL = cfg->timctrl;
+  LESENSE->PERCTRL = cfg->perctrl;
+
+  /* Configure each channel. */
+  for (uint32_t i = 0; i < cfg->num_channels && i < EFR32_LESENSE_MAX_CHANNELS; i++) {
+    LESENSE->CH[i].INTERACT  = cfg->channels[i].interact;
+    LESENSE->CH[i].EVALCFG   = cfg->channels[i].evalcfg;
+    LESENSE->CH[i].EVALTHRES = cfg->channels[i].evalthres;
+    chen |= (1UL << i);
+  }
+  LESENSE->CHEN = chen;
+
+  /* Clear result buffer and flags. */
+  LESENSE->CMD_SET = LESENSE_CMD_CLEARBUF;
+  LESENSE->IF_CLR = _LESENSE_IF_MASK;
+
+  /* Enable interrupts for all active channels + scan done + result watermark. */
+  LESENSE->IEN_SET = chen | LESENSE_IEN_SCANDONE | LESENSE_IEN_RESWL;
+
+  nvicEnableVector(EFR32_LESENSE_NUMBER, EFR32_LESENSE_IRQ_PRIORITY);
+
+  /* Allocate DMA stream for result FIFO if configured. */
+#if defined(EFR32_DMA_REQUIRED)
+  if (EFR32_LESENSE_DMA_STREAM >= 0 && lp->dma == NULL) {
+    lp->dma = dmaStreamAlloc(EFR32_LESENSE_DMA_STREAM,
+                             EFR32_LESENSE_DMA_IRQ_PRIORITY, NULL, NULL);
+  }
+#endif
+
+  lp->state = LESENSE_READY;
+}
+
+void lesense_lld_stop(LESENSEDriver *lp) {
+  nvicDisableVector(EFR32_LESENSE_NUMBER);
+#if defined(EFR32_DMA_REQUIRED)
+  if (lp->dma != NULL) {
+    dmaStreamFree(lp->dma);
+    lp->dma = NULL;
+  }
+#endif
+  LESENSE->IEN_CLR = _LESENSE_IEN_MASK;
+  LESENSE->CMD_SET = LESENSE_CMD_STOP;
+  LESENSE->EN_CLR = LESENSE_EN_EN;
+  CMU->CLKEN0_CLR = CMU_CLKEN0_LESENSE;
+  lp->state = LESENSE_STOP;
+  lp->config = NULL;
+}
+
+void lesense_lld_start_scan(LESENSEDriver *lp) {
+  (void)lp;
+  LESENSE->CMD_SET = LESENSE_CMD_START;
+}
+
+void lesense_lld_stop_scan(LESENSEDriver *lp) {
+  (void)lp;
+  LESENSE->CMD_SET = LESENSE_CMD_STOP;
+}
+
+uint32_t lesense_lld_get_scanres(LESENSEDriver *lp) {
+  return lp->scanres;
+}
+
+#if defined(EFR32_DMA_REQUIRED) || defined(__DOXYGEN__)
+
+/**
+ * @brief   Start DMA draining of the LESENSE result FIFO into a memory buffer.
+ * @details Each scan that produces a result pushes one word into RESFIFO.
+ *          DMA reads RESFIFO → buf[n] automatically on LESENSEFIFO request.
+ *
+ * @param[in] lp    pointer to LESENSEDriver
+ * @param[in] buf   destination buffer (array of uint32_t)
+ * @param[in] n     number of FIFO entries to drain
+ */
+void lesense_lld_start_fifo_dma(LESENSEDriver *lp, uint32_t *buf, size_t n) {
+  const efr32_dma_stream_t *st = lp->dma;
+  if (st == NULL || n == 0U) return;
+
+  dmaStreamSetRequestSource(st, LDMAXBAR_CH_REQSEL_SOURCESEL_LESENSE >> 16,
+                            LDMAXBAR_CH_REQSEL_SIGSEL_LESENSEFIFO & 0xFU);
+  dmaStartPeriphToMem(st, &LESENSE->RESFIFO, buf, n,
+                      EFR32_DMA_CH_CTRL_SIZE_WORD);
+}
+
+/**
+ * @brief   Stop the result FIFO DMA and free the stream.
+ */
+void lesense_lld_stop_fifo_dma(LESENSEDriver *lp) {
+  const efr32_dma_stream_t *st = lp->dma;
+  if (st != NULL) {
+    dmaStreamDisable(st);
+  }
+}
+
+#endif /* EFR32_DMA_REQUIRED */
+
+void lesense_lld_serve_interrupt(LESENSEDriver *lp) {
+  uint32_t isr = LESENSE->IF;
+  LESENSE->IF_CLR = isr;
+
+  if (isr & LESENSE_IF_SCANDONE) {
+    lp->scanres = LESENSE->SCANRES;
+    if (lp->config && lp->config->callback) {
+      lp->config->callback(lp->scanres, lp->config->callback_arg);
+    }
+  }
+
+  /* Individual channel hits (bits 0-15) are also captured in SCANRES. */
+  if (isr & 0xFFFFU) {
+    lp->scanres = LESENSE->SCANRES;
+  }
+}
+
+#endif /* EFR32_LESENSE_USE_LESENSE */
+
+/** @} */

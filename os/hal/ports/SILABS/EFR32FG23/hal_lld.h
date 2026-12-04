@@ -444,6 +444,14 @@
 #define EFR32_VDAC_HANDLER              Vector11C
 #define EFR32_VDAC_NUMBER               VDAC_IRQn
 
+/* VectorE4 = Vector(40 + 4*ACMP0_IRQn) */
+#define EFR32_ACMP1_HANDLER             VectorE4
+#define EFR32_ACMP1_NUMBER              ACMP0_IRQn
+
+/* VectorE8 = Vector(40 + 4*ACMP1_IRQn) */
+#define EFR32_ACMP2_HANDLER             VectorE8
+#define EFR32_ACMP2_NUMBER              ACMP1_IRQn
+
 /* VectorEC = Vector(40 + 4*WDOG0_IRQn) */
 #define EFR32_WDOG1_HANDLER             VectorEC
 #define EFR32_WDOG1_NUMBER              WDOG0_IRQn
@@ -516,6 +524,10 @@
 #define EFR32_SYNTH_HANDLER             VectorE0
 #define EFR32_SYNTH_NUMBER              SYNTH_IRQn
 
+/* Vector160 = Vector(40 + 4*LCD_IRQn) */
+#define EFR32_LCD_HANDLER               Vector160
+#define EFR32_LCD_NUMBER                LCD_IRQn
+
 /*===========================================================================*/
 /* Driver data structures and types.                                         */
 /*===========================================================================*/
@@ -542,6 +554,27 @@ extern "C" {
 #endif
   void efr32_chip_init(void);
   void efr32_clock_init(void);
+
+  /**
+   * @brief   Enter EM2 (deep sleep). Returns after wake-up interrupt.
+   * @details On EFR32 Series 2, WFI automatically enters EM2 if EM2 is
+   *          enabled. All HF peripherals are stopped; LF peripherals
+   *          (LESENSE, SYSRTC, BURTC, LETIMER) keep running.
+   */
+  void efr32_enter_em2(void);
+
+  /**
+   * @brief   Enter EM3 (deep sleep with RAM retention, LF osc only).
+   * @details WFI enters EM3 when EM3 is enabled. Most LF peripherals
+   *          can remain active.
+   */
+  void efr32_enter_em3(void);
+
+  /**
+   * @brief   Configure whether WFI enters EM2 or EM3.
+   * @param[in] em3   true = WFI enters EM3, false = WFI enters EM2.
+   */
+  void efr32_set_sleep_mode(bool em3);
 
   /**
    * @brief The user can overwrite the weak function in order to use his own values.
