@@ -58,6 +58,29 @@ include $(CHIBIOS)/os/various/shell/shell.mk
 ALLCSRC += $(CHIBIOS_CONTRIB)/os/various/devices_lib/ethernet/enc28j60_lld.c
 ALLINC += $(CHIBIOS_CONTRIB)/os/various/devices_lib/ethernet
 
+# GPMI+BCH NAND driver (devices_lib/nand) + bitmap + LittleFS.
+ALLCSRC += $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand/imx23_gpmi_nand.c \
+           $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand/nand_lfs.c \
+           $(CHIBIOS_CONTRIB)/os/various/bitmap.c \
+           $(CHIBIOS)/ext/littlefs/lfs.c \
+           $(CHIBIOS)/ext/littlefs/lfs_util.c
+ALLINC += $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand \
+          $(CHIBIOS_CONTRIB)/os/various \
+          $(CHIBIOS)/ext/littlefs
+
+# TLSF constant-time allocator (used by littlefs via USE_TLSF_HEAP).
+# Newlib syscall stubs (tlsf error paths call printf -> newlib stdio).
+include $(CHIBIOS_CONTRIB)/os/various/tlsf_bindings/tlsf.mk
+include $(CHIBIOS)/os/various/newlib_bindings/newlib.mk
+
+# USB RNDIS gadget (devices_lib/usb_net) for USB networking.
+include $(CHIBIOS_CONTRIB)/os/various/devices_lib/usb_net/usb_net.mk
+
+# lwIP (TCP/IP stack) with HTTP server + TFTP server apps.
+USE_LWIP := yes
+LWSRC_EXTRAS = $(HTTPFILES) $(TFTPFILES)
+include $(CHIBIOS)/os/various/lwip_bindings/lwip.mk
+
 ##############################################################################
 # Project, sources and paths
 ##############################################################################
@@ -139,7 +162,7 @@ AOPT =
 TOPT = -marm -DTHUMB
 CWARN = -Wall -Wextra -Wundef -Wstrict-prototypes
 CPPWARN = -Wall -Wextra -Wundef
-UDEFS = -DSHELL_CMD_TEST_ENABLED=FALSE
+UDEFS = -DSHELL_CMD_TEST_ENABLED=FALSE -DLFS_THREADSAFE=0 -DLFS_NO_DEBUG=1 -DLFS_NO_WARN=1 -DLFS_CONFIG=nand_lfs_config.h -DUSE_TLSF_HEAP=1
 UADEFS =
 UINCDIR =
 ULIBDIR =
