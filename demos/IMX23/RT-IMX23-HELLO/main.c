@@ -45,6 +45,10 @@
 #if defined(BOARD_IMX23_EVK)
 #include "imx23_lcdif.h"
 #include "imx23_pxp.h"
+#include "imx23_lradc.h"
+#include "imx23_lvgl.h"
+#include "lvgl/lvgl.h"
+#include "keypad.h"
 #endif
 
 /*
@@ -121,17 +125,53 @@ static const imx23_lcdif_timing_t lcd_timing = {
   .flags      = IMX23_LCD_FLAGS,
 };
 
-static void lcd_test_pattern(void) {
-  uint32_t x, y;
+/*
+ * LVGL port object + partial draw buffer (RGB565, one full-width band of
+ * 40 lines). The flush callback blits through the PXP into lcd_fb.
+ */
+static imx23_lvgl_t lvgl1;
+static uint16_t lvgl_draw_buf[IMX23_LCD_WIDTH * 40U];
 
-  for (y = 0U; y < IMX23_LCD_HEIGHT; y++) {
-    for (x = 0U; x < IMX23_LCD_WIDTH; x++) {
-      uint32_t r = (x * 255U) / IMX23_LCD_WIDTH;
-      uint32_t g = (y * 255U) / IMX23_LCD_HEIGHT;
-      uint32_t b = ((x + y) * 255U) / (IMX23_LCD_WIDTH + IMX23_LCD_HEIGHT);
-      lcd_fb[y * IMX23_LCD_WIDTH + x] = 0xFF000000U | (r << 16) | (g << 8) | b;
-    }
+static void btn_event_cb(lv_event_t *e) {
+  static unsigned count;
+  lv_obj_t *label = (lv_obj_t *)lv_event_get_user_data(e);
+
+  count++;
+  lv_label_set_text_fmt(label, "clicked %u times", count);
+}
+
+static void lvgl_ui_init(void) {
+  lv_obj_t *scr = lv_screen_active();
+  lv_obj_t *label, *btn, *btn_label, *slider;
+
+  lv_obj_set_style_bg_color(scr, lv_color_hex(0x003a57), 0);
+
+  label = lv_label_create(scr);
+  lv_label_set_text_fmt(label, "ChibiOS/RT on i.MX23 EVK\nLVGL %d.%d.%d",
+                        LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR,
+                        LVGL_VERSION_PATCH);
+  lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 10);
+  lv_obj_set_style_text_color(label, lv_color_hex(0xFFFFFF), 0);
+
+  btn = lv_button_create(scr);
+  lv_obj_set_size(btn, 160, 50);
+  lv_obj_align(btn, LV_ALIGN_CENTER, 0, -10);
+  btn_label = lv_label_create(btn);
+  lv_label_set_text(btn_label, "click me");
+  lv_obj_center(btn_label);
+
+  {
+    lv_obj_t *cnt = lv_label_create(scr);
+    lv_obj_align(cnt, LV_ALIGN_CENTER, 0, 40);
+    lv_obj_set_style_text_color(cnt, lv_color_hex(0xFFD700), 0);
+    lv_label_set_text(cnt, "clicked 0 times");
+    lv_obj_add_event_cb(btn, btn_event_cb, LV_EVENT_CLICKED, cnt);
   }
+
+  slider = lv_slider_create(scr);
+  lv_obj_set_width(slider, 200);
+  lv_obj_align(slider, LV_ALIGN_BOTTOM_MID, 0, -20);
+  lv_slider_set_value(slider, 60, LV_ANIM_OFF);
 }
 
 /*
@@ -195,6 +235,60 @@ static void cmd_pxp(BaseSequentialStream *chp, int argc, char *argv[]) {
   log_line("pxp blit %s", (msg == MSG_OK) ? "OK" : "FAILED");
 }
 #endif
+
+#if defined(BOARD_IMX23_EVK)
+/* "adc <pad 0-7>" - single LRADC conversion; "adc touch" - raw touch x/y. */
+static void cmd_adc(BaseSequentialStream *chp, int argc, char *argv[]) {
+
+  imx23_lradc_init();
+  if (argc >= 1U && strcmp(argv[0], "touch") == 0) {
+    static const imx23_lradc_ts_t ts = {
+      .x_sense = BOARD_TOUCH_X_SENSE,
+      .y_sense = BOARD_TOUCH_Y_SENSE,
+      .raw_min = BOARD_TOUCH_RAW_MIN,
+      .raw_max = BOARD_TOUCH_RAW_MAX,
+    };
+    uint16_t xr, yr;
+    int rc = imx23_lradc_touch_read(&ts, &xr, &yr);
+    chprintf(chp, "touch: %s x_raw=%u y_raw=%u (detect=%d)\r\n",
+             rc == 0 ? "pressed" : "released",
+             (unsigned)xr, (unsigned)yr, imx23_lradc_touch_detect());
+    return;
+  }
+  if (argc >= 1U) {
+    unsigned pad = (unsigned)strtoul(argv[0], NULL, 0);
+    if (pad > 7U) {
+      chprintf(chp, "pad 0..7\r\n");
+      return;
+    }
+    chprintf(chp, "lradc pad %u: %lu (0x%lx)\r\n", pad,
+             (unsigned long)imx23_lradc_read((uint8_t)pad, TIME_MS2I(100)),
+             (unsigned long)imx23_lradc_read((uint8_t)pad, TIME_MS2I(100)));
+    return;
+  }
+  chprintf(chp, "usage: adc <pad 0-7> | adc touch\r\n");
+}
+
+/* "keypad" - scan the matrix keypad (rows GPIO, cols via LRADC). */
+static uint32_t keypad_adc_cb(void *ctx, uint8_t ch, sysinterval_t to) {
+
+  (void)ctx;
+  return imx23_lradc_read(ch, to);
+}
+
+static void cmd_keypad(BaseSequentialStream *chp, int argc, char *argv[]) {
+  static const ioline_t rows[4] = BOARD_KEYPAD_ROWS;
+  static const uint8_t cols[4] = BOARD_KEYPAD_COLS;
+  static Keypad kp;
+  char k;
+
+  (void)argc; (void)argv;
+  keypadInit(&kp, keypad_adc_cb, NULL, rows, 4U, cols, 4U,
+             BOARD_KEYPAD_MAP, BOARD_KEYPAD_THRESHOLD);
+  k = keypadScan(&kp);
+  chprintf(chp, "keypad: %c\r\n", k != 0 ? k : '-');
+}
+#endif /* BOARD_IMX23_EVK */
 
 /*
  * "tone [hz] [ms]" - play a sine wave on the mxs-builtin DAC (44100 Hz,
@@ -316,9 +410,17 @@ static void cmd_mac(BaseSequentialStream *chp, int argc, char *argv[]) {
 #if defined(BOARD_IMX23_EVK)
 #include "imx23_gpmi_nand.h"
 #include "nand_lfs.h"
+#include "imx23_romboot.h"
 
 static bool nand_ready;
 static nand_lfs_t nand_lfs;
+static imx23_romboot_t romboot;
+
+/* LittleFS volume starts past the ROM boot area (NCB/LDLB/DBBT + SB). */
+static uint32_t lfs_base_lblock(void) {
+
+  return imx23_romboot_lfs_base(&IMX23NAND1, IMX23_ROMBOOT_RESERVE_BLOCKS);
+}
 
 /* Lazily initialize the GPMI NAND (the BBT scan takes a moment). */
 static int nand_ensure(void) {
@@ -351,6 +453,18 @@ static void hexdump(BaseSequentialStream *chp, const uint8_t *p, uint32_t len) {
   }
 }
 
+/* bootwrite source: stream an lfs file into the SB writer. */
+typedef struct { lfs_t *lfs; lfs_file_t *f; } bw_ctx_t;
+
+static int bw_lfs_read(void *vctx, uint32_t off, uint8_t *buf, uint32_t len) {
+  bw_ctx_t *c = (bw_ctx_t *)vctx;
+
+  if (lfs_file_seek(c->lfs, c->f, off, LFS_SEEK_SET) < 0) {
+    return -1;
+  }
+  return (lfs_file_read(c->lfs, c->f, buf, len) == (lfs_ssize_t)len) ? 0 : -1;
+}
+
 /* U-Boot-style: nand info | nand erase <block> |
    nand read <addr> <block> <page> [len] [raw] |
    nand write <addr> <block> <page> [len] [raw]                        */
@@ -366,7 +480,61 @@ static void cmd_nand(BaseSequentialStream *chp, int argc, char *argv[]) {
   g = imx23_nand_geo(&IMX23NAND1);
 
   if (argc < 1U) {
-    chprintf(chp, "usage: nand info|erase <blk>|read <addr> <blk> <page> [len] [raw]|write <addr> <blk> <page> [len] [raw]\r\n");
+    chprintf(chp, "usage: nand info|erase <blk>|read <addr> <blk> <page> [len] [raw]|write <addr> <blk> <page> [len] [raw]|bootwrite <lfs .sb file> [slot 0|1]|bootslot <0|1> <sectors>\r\n");
+    return;
+  }
+
+  /* Re-point the LDLB at an existing boot slot (roll back / switch). */
+  if (strcmp(argv[0], "bootslot") == 0 && argc >= 3U) {
+    uint32_t slot = (uint32_t)strtoul(argv[1], NULL, 0);
+    uint32_t sect = (uint32_t)strtoul(argv[2], NULL, 0);
+    int rc2;
+
+    imx23_romboot_init(&romboot, &IMX23NAND1);
+    rc2 = imx23_romboot_set_boot_slot(&romboot, slot, sect);
+    chprintf(chp, "bootslot %lu (%lu sectors): %s (%d)\r\n",
+             (unsigned long)slot, (unsigned long)sect,
+             rc2 == IMX23_NAND_OK ? "OK" : "FAILED", rc2);
+    return;
+  }
+
+  /* Write an SB bootstream image from LittleFS into the ROM boot area:
+     NCB (Hamming) at blocks 0-7, LDLB at 8-15, DBBT at 16-23, image into
+     slot 0 (block 24) or slot 1 (block 40). The .sb is produced on the
+     host by elftosb. */
+  if (strcmp(argv[0], "bootwrite") == 0 && argc >= 2U) {
+    bw_ctx_t ctx;
+    lfs_file_t f;
+    lfs_ssize_t sz;
+    uint32_t slot = (argc >= 3U) ? (uint32_t)strtoul(argv[2], NULL, 0) : 0U;
+    int rc2;
+
+    if (!nand_lfs.mounted) {
+      chprintf(chp, "lfs not mounted\r\n");
+      return;
+    }
+    ctx.lfs = nand_lfs_handle(&nand_lfs);
+    ctx.f   = &f;
+    if (lfs_file_open(ctx.lfs, &f, argv[1], LFS_O_RDONLY) != LFS_ERR_OK) {
+      chprintf(chp, "bootwrite: cannot open %s\r\n", argv[1]);
+      return;
+    }
+    sz = lfs_file_size(ctx.lfs, &f);
+    if (sz <= 0) {
+      chprintf(chp, "bootwrite: %s is empty\r\n", argv[1]);
+      lfs_file_close(ctx.lfs, &f);
+      return;
+    }
+    imx23_romboot_init(&romboot, &IMX23NAND1);
+    chprintf(chp, "bootwrite: writing %ld bytes of %s to slot %lu (NCB/LDLB/DBBT + image from block %lu)...\r\n",
+             (long)sz, argv[1], (unsigned long)slot,
+             (unsigned long)imx23_romboot_bootstream_block(g, slot));
+    rc2 = imx23_romboot_write_sb(&romboot, bw_lfs_read, &ctx, (uint32_t)sz,
+                                  slot);
+    lfs_file_close(ctx.lfs, &f);
+    chprintf(chp, "bootwrite: %s (%d)\r\n",
+             rc2 == IMX23_NAND_OK ? "OK - reset to boot from NAND" : "FAILED",
+             rc2);
     return;
   }
 
@@ -468,6 +636,82 @@ static void cmd_nand(BaseSequentialStream *chp, int argc, char *argv[]) {
   chprintf(chp, "usage: nand info|erase <blk>|read <addr> <blk> <page> [len] [raw]|write <addr> <blk> <page> [len] [raw]\r\n");
 }
 
+/* "exec <lfs path> <loadaddr> [entry_off]" - load a flat binary from the
+   ramdisk/LittleFS into SDRAM and jump to it. The binary must be linked for
+   exactly <loadaddr> (objcopy -O binary); entry = loadaddr + entry_off
+   (default 0). Caches are disabled in this port, so no cache maintenance is
+   needed. The payload runs on a dedicated 16KB stack and normally never
+   returns. */
+static void (*exec_entry)(void);
+static THD_WORKING_AREA(exec_wa, 16384U);
+
+static THD_FUNCTION(exec_thread, arg) {
+
+  (void)arg;
+  chRegSetThreadName("exec");
+  exec_entry();
+  chThdExit(MSG_OK);
+}
+
+static void cmd_exec(BaseSequentialStream *chp, int argc, char *argv[]) {
+  lfs_t *lfs;
+  lfs_file_t f;
+  lfs_ssize_t sz, n;
+  uint32_t addr, entry_off = 0U, done = 0U;
+  uint8_t buf[512U];
+  void (*entry)(void);
+
+  if (argc < 3U) {
+    chprintf(chp, "usage: exec <lfs path> <loadaddr hex> [entry_off]\r\n");
+    return;
+  }
+  if (!nand_lfs.mounted) {
+    chprintf(chp, "lfs not mounted\r\n");
+    return;
+  }
+  lfs = nand_lfs_handle(&nand_lfs);
+  addr = (uint32_t)strtoul(argv[2], NULL, 0);
+  if (argc >= 4U) {
+    entry_off = (uint32_t)strtoul(argv[3], NULL, 0);
+  }
+  /* Safety: target must be inside SDRAM and below the stack top. */
+  if (addr < 0x40000000U || addr >= 0x40000000U + IMX23_RAM_SIZE) {
+    chprintf(chp, "exec: 0x%08lx outside SDRAM\r\n", (unsigned long)addr);
+    return;
+  }
+  if (lfs_file_open(lfs, &f, argv[1], LFS_O_RDONLY) != LFS_ERR_OK) {
+    chprintf(chp, "exec: cannot open %s\r\n", argv[1]);
+    return;
+  }
+  sz = lfs_file_size(lfs, &f);
+  if (addr + (uint32_t)sz > 0x40000000U + IMX23_RAM_SIZE) {
+    chprintf(chp, "exec: image too big for SDRAM\r\n");
+    lfs_file_close(lfs, &f);
+    return;
+  }
+  while (done < (uint32_t)sz) {
+    n = lfs_file_read(lfs, &f, buf, sizeof(buf));
+    if (n <= 0) {
+      break;
+    }
+    memcpy((void *)(uintptr_t)(addr + done), buf, (size_t)n);
+    done += (uint32_t)n;
+  }
+  lfs_file_close(lfs, &f);
+  chprintf(chp, "exec: loaded %lu bytes at 0x%08lx, jumping to 0x%08lx\r\n",
+           (unsigned long)done, (unsigned long)addr,
+           (unsigned long)(addr + entry_off));
+  /* Drain the console TX so the message is out before we jump. */
+  sioSynchronizeTXEnd(&SIOD1, TIME_INFINITE);
+  /* Run the payload on a dedicated large stack (the shell thread's 1KB
+     working area is too small for a UI app). The payload normally never
+     returns; if it does, the thread exits and the shell resumes. */
+  exec_entry = (void (*)(void))(uintptr_t)(addr + entry_off);
+  chThdCreateStatic(exec_wa, sizeof(exec_wa), NORMALPRIO, exec_thread, NULL);
+  chThdSleepMilliseconds(100U);   /* let the payload start */
+  chprintf(chp, "exec: target returned\r\n");
+}
+
 /* lfs mount [format] | lfs ls [path] | lfs cat <path> | lfs write <path> <text> |
    lfs rm <path> | lfs unmount                                             */
 static void cmd_lfs(BaseSequentialStream *chp, int argc, char *argv[]) {
@@ -486,7 +730,7 @@ static void cmd_lfs(BaseSequentialStream *chp, int argc, char *argv[]) {
       chprintf(chp, "nand init failed: %d\r\n", rc);
       return;
     }
-    rc = nand_lfs_mount(&nand_lfs, &IMX23NAND1, 0U, format);
+    rc = nand_lfs_mount(&nand_lfs, &IMX23NAND1, lfs_base_lblock(), format);
     chprintf(chp, "lfs mount: %s (%d)\r\n",
              rc == LFS_ERR_OK ? "OK" : "FAILED", rc);
     return;
@@ -698,6 +942,9 @@ static const ShellCommand commands[] = {
   { "pxp", cmd_pxp },
   { "nand", cmd_nand },
   { "lfs", cmd_lfs },
+  { "exec", cmd_exec },
+  { "adc", cmd_adc },
+  { "keypad", cmd_keypad },
 #endif
   { "dcp", cmd_dcp },
 #if HAL_USE_USB
@@ -765,10 +1012,9 @@ int main(void) {
   palClearPad(BOARD_LED_PORT, BOARD_LED_PAD);
 
 #if defined(BOARD_IMX23_EVK)
-  /* LCD: framebuffer + LCDIF + backlight PWM2 on GPIO_1_28. */
-  lcd_test_pattern();
-  imx23_pxp_init();
-  imx23_lcdif_init(&lcd_timing, lcd_fb);
+  /* LCD: LVGL port over LCDIF + PXP, backlight PWM2 on GPIO_1_28. */
+  imx23_lvgl_init(&lvgl1, &lcd_timing, lcd_fb, lvgl_draw_buf,
+                  IMX23_LCD_WIDTH * 40U, true);
   imx23_lcdif_set_vsync_callback(lcd_vsync_cb);
   imx23_iomux_set_pad(1U, 28U, 0U, 0x4U);
   pwmStart(&PWMD1, &pwm_backlight_cfg);
@@ -776,6 +1022,21 @@ int main(void) {
                    BOARD_BACKLIGHT_PWM_PERIOD / 2U);   /* 50% */
   log_line("LCD up: %ux%u @ %lu Hz pixclk", IMX23_LCD_WIDTH, IMX23_LCD_HEIGHT,
            (unsigned long)IMX23_LCD_PIXCLK_HZ);
+  lvgl_ui_init();
+  imx23_lvgl_start(&lvgl1);
+  log_line("LVGL %d.%d.%d started, flushes via PXP",
+           LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH);
+  {
+    static const imx23_lradc_ts_t ts = {
+      .x_sense = BOARD_TOUCH_X_SENSE,
+      .y_sense = BOARD_TOUCH_Y_SENSE,
+      .raw_min = BOARD_TOUCH_RAW_MIN,
+      .raw_max = BOARD_TOUCH_RAW_MAX,
+    };
+    imx23_lvgl_add_touch(&lvgl1, &ts);
+    log_line("LVGL touch indev on LRADC (x_sense=%u y_sense=%u)",
+             BOARD_TOUCH_X_SENSE, BOARD_TOUCH_Y_SENSE);
+  }
 #endif
 
 #if defined(BOARD_ENC28J60)
@@ -816,7 +1077,7 @@ int main(void) {
 #if defined(BOARD_IMX23_EVK)
   /* Mount NAND LittleFS at startup and expose it over TFTP (UDP 69). */
   if (nand_ensure() == IMX23_NAND_OK && !nand_lfs.mounted) {
-    int rc = nand_lfs_mount(&nand_lfs, &IMX23NAND1, 0U, false);
+    int rc = nand_lfs_mount(&nand_lfs, &IMX23NAND1, lfs_base_lblock(), false);
     if (rc == LFS_ERR_OK) {
       log_line("NAND LittleFS mounted");
 #if HAL_USE_USB

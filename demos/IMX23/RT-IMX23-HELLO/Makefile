@@ -58,8 +58,12 @@ include $(CHIBIOS)/os/various/shell/shell.mk
 ALLCSRC += $(CHIBIOS_CONTRIB)/os/various/devices_lib/ethernet/enc28j60_lld.c
 ALLINC += $(CHIBIOS_CONTRIB)/os/various/devices_lib/ethernet
 
+# Generic matrix keypad (devices_lib/keypad).
+include $(CHIBIOS_CONTRIB)/os/various/devices_lib/keypad/keypad.mk
+
 # GPMI+BCH NAND driver (devices_lib/nand) + bitmap + LittleFS.
 ALLCSRC += $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand/imx23_gpmi_nand.c \
+           $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand/imx23_romboot.c \
            $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand/nand_lfs.c \
            $(CHIBIOS_CONTRIB)/os/various/bitmap.c \
            $(CHIBIOS)/ext/littlefs/lfs.c \
@@ -94,6 +98,12 @@ include $(CHIBIOS_CONTRIB)/os/various/mbedtls_bindings/mbedtls.mk
 
 # Network services: telnetd (TCP/23), TFTP + HTTPS on LittleFS.
 include $(CHIBIOS_CONTRIB)/os/various/devices_lib/net_services/net_services.mk
+
+# LVGL + i.MX23 LCDIF/PXP port layer (EVK has the 4.3" LCD).
+ifeq ($(BOARD),IMX23_EVK)
+include $(CHIBIOS_CONTRIB)/os/various/lvgl_bindings/lvgl.mk
+include $(CHIBIOS_CONTRIB)/os/various/devices_lib/lvgl_imx23/lvgl_imx23.mk
+endif
 
 ##############################################################################
 # Project, sources and paths
