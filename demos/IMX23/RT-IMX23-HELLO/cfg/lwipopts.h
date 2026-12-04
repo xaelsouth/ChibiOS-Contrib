@@ -43,6 +43,7 @@
 /* TLS handshake (mbedTLS) runs on this thread: needs a large stack. */
 #define TCPIP_THREAD_STACKSIZE          8192
 #define TCPIP_THREAD_PRIO               (NORMALPRIO)
+#define TCPIP_MBOX_SIZE                 16
 #define DEFAULT_THREAD_STACKSIZE        1024
 #define DEFAULT_THREAD_PRIO             (NORMALPRIO)
 
@@ -59,8 +60,6 @@
 #define mem_clib_free(p)                tlsfHeapFree(p)
 #define mem_clib_calloc(c, s)           tlsfHeapCalloc((c), (s))
 #define MEM_ALIGNMENT                   4
-/* With MEM_LIBC_MALLOC the heap is TLSF; MEM_SIZE is still used by
-   altcp_tls_mbedtls_mem.c as the max single mbedTLS allocation. */
 #define MEM_SIZE                        (128 * 1024)
 #define MEM_STATS                       0
 #define MEMP_MEM_MALLOC                 0
@@ -72,9 +71,6 @@
 
 /* Randomness for DNS TX ids / ports (stdlib rand, seeded by the app). */
 #define LWIP_RAND()                     ((u32_t)rand())
-/* PPP magic.c wants jiffies; ms ticks are fine. */
-#define sys_jiffies()                   sys_now()
-
 #define MEMP_NUM_PBUF                   16
 #define MEMP_NUM_RAW_PCB                1       /* ping (raw ICMP echo)      */
 #define MEMP_NUM_UDP_PCB                10      /* dhcp + dns + sntp + tftp  */
@@ -88,7 +84,7 @@
 #define MEMP_NUM_NETCONN                16
 #define MEMP_NUM_TCPIP_MSG_API          16
 #define MEMP_NUM_TCPIP_MSG_INPKT        16
-/* Full internal formula: includes 2*LWIP_DHCP, LWIP_DNS, PPP_NUM_TIMEOUTS. */
+/* Use lwIP's internal timeout count. */
 #define MEMP_NUM_SYS_TIMEOUT            LWIP_NUM_SYS_TIMEOUT_INTERNAL
 
 #define PBUF_POOL_SIZE                  16
@@ -151,11 +147,6 @@
 /*--------------------------------------------------------------------------*/
 /* Apps.                                                                    */
 /*--------------------------------------------------------------------------*/
-/* altcp + TLS (our own HTTPS server, net/httpsd) via mbedtls. */
-#define LWIP_ALTCP                      1
-#define LWIP_ALTCP_TLS                  1
-#define LWIP_ALTCP_TLS_MBEDTLS          1
-
 /* SNTP client (apps/sntp, "ntp" shell command in cli/net_shell). */
 #define SNTP_SERVER_DNS                 1
 #define SNTP_MAX_SERVERS                2
@@ -165,25 +156,14 @@ void lwip_sntp_time_hook(unsigned long sec);
 #define SNTP_SET_SYSTEM_TIME(sec)       lwip_sntp_time_hook(sec)
 
 /*--------------------------------------------------------------------------*/
-/* SLIP netif (netif/slipif.c; sio_* shim in net/sio_sio.c).       */
+/* SLIP netif (netif/slipif.c; sio_* shim in os/various/cli).      */
 /*--------------------------------------------------------------------------*/
 #define SLIP_USE_RX_THREAD              1       /* !NO_SYS default           */
 
 /*--------------------------------------------------------------------------*/
-/* PPP (netif/ppp, PPPoS over a serial line).                               */
+/* PPP.                                                                     */
 /*--------------------------------------------------------------------------*/
-#define PPP_SUPPORT                     1
-#define PPPOS_SUPPORT                   1
-#define PPPOE_SUPPORT                   0
-#define PAP_SUPPORT                     1
-/* CHAP/MSCHAP/MPPE need the bundled polarssl copies, which clash with the
-   mbedTLS objects (md5.o/sha1.o); keep PAP-only auth. */
-#define CHAP_SUPPORT                    0
-#define MSCHAP_SUPPORT                  0
-#define CBCP_SUPPORT                    0
-#define CCP_SUPPORT                     0
-#define VJ_SUPPORT                      1
-#define MD5_SUPPORT                     1
+#define PPP_SUPPORT                     0
 
 /*--------------------------------------------------------------------------*/
 /* Stats / debug.                                                           */

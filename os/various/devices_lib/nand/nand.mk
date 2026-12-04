@@ -16,11 +16,9 @@
 
 # Generic NAND support (devices_lib/nand):
 #  - nand_chips.c: vendor/JEDEC chip database (controller-agnostic)
-#  - nand_lfs.c:   LittleFS over any MTD-style NAND logical block device
 # The NAND controller driver itself (e.g. GPMI+BCH on i.MX23) lives with
 # the port it belongs to.
-NANDCSRC = $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand/nand_chips.c \
-           $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand/nand_lfs.c
+NANDCSRC = $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand/nand_chips.c
 NANDINC = $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand
 
 ALLCSRC += $(NANDCSRC)
