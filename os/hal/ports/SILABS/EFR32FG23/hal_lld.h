@@ -167,14 +167,14 @@
 #if (EFR32_HFRCOPRE == EFR32_HFRCOPRE_DIV1) || defined(__DOXYGEN__)
 #define EFR32_HFRCODPLLCLK         (EFR32_HFRCODPLL_FREQ / 1)
 #define EFR32_HFRCOEM23CLK         (EFR32_HFRCODPLL_FREQ / 1)
-#elif EFR32_HFRCOPRE == EFR32_HFRCOEM23PRE_DIV2
+#elif EFR32_HFRCOPRE == EFR32_HFRCOPRE_DIV2
 #define EFR32_HFRCODPLLCLK         (EFR32_HFRCODPLL_FREQ / 1)
 #define EFR32_HFRCOEM23CLK         (EFR32_HFRCODPLL_FREQ / 2)
-#elif EFR32_HFRCOPRE == EFR32_HFRCOEM23PRE_DIV4
+#elif EFR32_HFRCOPRE == EFR32_HFRCOPRE_DIV4
 #define EFR32_HFRCODPLLCLK         (EFR32_HFRCODPLL_FREQ / 1)
-#define EFR32_HFRCOEM23CLK         (EFR32_HFRCODPLLCLK / 4)
+#define EFR32_HFRCOEM23CLK         (EFR32_HFRCODPLL_FREQ / 4)
 #else
-#error "invalid EFR32_HFRCOEM23PRE value specified"
+#error "invalid EFR32_HFRCOPRE value specified"
 #endif
 
 #if EFR32_HFXO_ENABLED
@@ -222,8 +222,8 @@
 
 #if (EFR32_HCLK > VSCALE_1V1_MAX_FREQ)
 #error "EFR32_HCLK must be lower than VSCALE_1V1_MAX_FREQ"
-#elif (EFR32_HCLK > VSCALE_1V0_MAX_FREQ) && (EFR32_EM01_VSCALE != EFR32_EM23_VSCALESEL_1V1)
-#error "EFR32_EM01_VSCALE must be set to EFR32_EM23_VSCALESEL_1V1"
+#elif (EFR32_HCLK > VSCALE_1V0_MAX_FREQ) && (EFR32_EM01VSCALE_SEL != EFR32_EM01_VSCALESEL_1V1)
+#error "EFR32_EM01VSCALE_SEL must be set to EFR32_EM01_VSCALESEL_1V1 when HCLK > 40 MHz"
 #endif
 
 #define EFR32_EM01GRPACLKSEL_NOCLOCK     (1u << 0)
@@ -259,12 +259,12 @@
 #define EFR32_EUSART1SEL_LFXO            (1u << 4)
 
 #define EFR32_EUSART23SEL_NOCLOCK        (0u << 0)
-#define EFR32_EUSART23SEL_HFRCODPLL      (1u << 0)
-#define EFR32_EUSART23SEL_HFRCOEM23      (1u << 1)
-#define EFR32_EUSART23SEL_HFXO           (1u << 2)
-#define EFR32_EUSART23SEL_HFRCODPLLRT    (1u << 3)
-#define EFR32_EUSART23SEL_HFXORT         (1u << 4)
-#define EFR32_EUSART23SEL_FSRCO          (1u << 5)
+#define EFR32_EUSART23SEL_HFRCODPLL      (1u << 0)   /**< = _CMU_EM01GRPCCLKCTRL_CLKSEL_HFRCODPLL  */
+#define EFR32_EUSART23SEL_HFXO           (2u << 0)   /**< = _CMU_EM01GRPCCLKCTRL_CLKSEL_HFXO       */
+#define EFR32_EUSART23SEL_FSRCO          (3u << 0)   /**< = _CMU_EM01GRPCCLKCTRL_CLKSEL_FSRCO      */
+#define EFR32_EUSART23SEL_HFRCOEM23      (4u << 0)   /**< = _CMU_EM01GRPCCLKCTRL_CLKSEL_HFRCOEM23  */
+#define EFR32_EUSART23SEL_HFRCODPLLRT    (5u << 0)   /**< = _CMU_EM01GRPCCLKCTRL_CLKSEL_HFRCODPLLRT */
+#define EFR32_EUSART23SEL_HFXORT         (6u << 0)   /**< = _CMU_EM01GRPCCLKCTRL_CLKSEL_HFXORT     */
 
 
 #if EFR32_EM01GRPACLKSEL == EFR32_EM01GRPACLKSEL_HFRCODPLL
@@ -328,6 +328,12 @@
 #define EFR32_EUSART1CLK                EFR32_LFXOCLK
 #endif
 
+/* EUSART1/EUSART2 (EUSART23) are clocked from EM01GRPCCLK on FG23 — there is
+   no separate EUSART1CLKCTRL/EUSART2CLKCTRL in the CMU (see efr32fg23_cmu.h).
+   The clock source is configured via CMU->EM01GRPCCLKCTRL by
+   efr32_enable_em01grpcclk(), so EFR32_EUSART23SEL is accepted for API
+   compatibility but must not conflict: EUSART23CLK always equals
+   EFR32_EM01GRPCCLK. */
 #define EFR32_EUSART23CLK               EFR32_EM01GRPCCLK
 
 #define EFR32_USART1CLK                 EFR32_PCLK
@@ -349,6 +355,26 @@
 #define EFR32_DAC1SELCLK                EFR32_HFRCOEM23CLK
 #endif
 
+
+/* Vector50 = Vector(40 + 4*TIMER0_IRQn) */
+#define EFR32_TIMER1_HANDLER            Vector50
+#define EFR32_TIMER1_NUMBER             TIMER0_IRQn
+
+/* Vector54 = Vector(40 + 4*TIMER1_IRQn) */
+#define EFR32_TIMER2_HANDLER            Vector54
+#define EFR32_TIMER2_NUMBER             TIMER1_IRQn
+
+/* Vector58 = Vector(40 + 4*TIMER2_IRQn) */
+#define EFR32_TIMER3_HANDLER            Vector58
+#define EFR32_TIMER3_NUMBER             TIMER2_IRQn
+
+/* Vector5C = Vector(40 + 4*TIMER3_IRQn) */
+#define EFR32_TIMER4_HANDLER            Vector5C
+#define EFR32_TIMER4_NUMBER             TIMER3_IRQn
+
+/* Vector60 = Vector(40 + 4*TIMER4_IRQn) */
+#define EFR32_TIMER5_HANDLER            Vector60
+#define EFR32_TIMER5_NUMBER             TIMER4_IRQn
 
 /* Vector8C = Vector(40 + 4*LETIMER0_IRQn) */
 #define EFR32_LETIM1_HANDLER            Vector8C
@@ -401,6 +427,30 @@
 /* Vector80 = Vector(40 + 4*EUSART2_TX_IRQn) */
 #define EFR32_EUSART3_TX_HANDLER 	    	Vector80
 #define EFR32_EUSART3_TX_NUMBER		    	EUSART2_TX_IRQn
+
+/* VectorB0 = Vector(40 + 4*I2C0_IRQn) */
+#define EFR32_I2C1_HANDLER              VectorB0
+#define EFR32_I2C1_NUMBER               I2C0_IRQn
+
+/* VectorB4 = Vector(40 + 4*I2C1_IRQn) */
+#define EFR32_I2C2_HANDLER              VectorB4
+#define EFR32_I2C2_NUMBER               I2C1_IRQn
+
+/* Vector108 = Vector(40 + 4*IADC_IRQn) */
+#define EFR32_IADC_HANDLER              Vector108
+#define EFR32_IADC_NUMBER               IADC_IRQn
+
+/* Vector11C = Vector(40 + 4*VDAC_IRQn) */
+#define EFR32_VDAC_HANDLER              Vector11C
+#define EFR32_VDAC_NUMBER               VDAC_IRQn
+
+/* VectorEC = Vector(40 + 4*WDOG0_IRQn) */
+#define EFR32_WDOG1_HANDLER             VectorEC
+#define EFR32_WDOG1_NUMBER              WDOG0_IRQn
+
+/* VectorF0 = Vector(40 + 4*WDOG1_IRQn) */
+#define EFR32_WDOG2_HANDLER             VectorF0
+#define EFR32_WDOG2_NUMBER              WDOG1_IRQn
 
 /* Vector88 = Vector(40 + 4*BURTC_IRQn) */
 #define EFR32_BURTC_HANDLER             Vector88
