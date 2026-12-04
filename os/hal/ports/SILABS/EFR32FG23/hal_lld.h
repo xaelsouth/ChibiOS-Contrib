@@ -66,7 +66,9 @@
 #define EFR32_FSRCOCLK                   20000000UL
 #define EFR32_LFRCOCLK                   32768UL
 #define EFR32_ULFRCOCLK                  1000UL
-#define EFR32_HFRCODPLL_FREQ             19000000UL
+#if !defined(EFR32_HFRCODPLL_FREQ)
+#define EFR32_HFRCODPLL_FREQ             19000000UL   /* reset default HFRCO band */
+#endif
 
 #define EFR32_EM01_VSCALESEL_1V0         (1U << 0)
 #define EFR32_EM01_VSCALESEL_1V1         (1U << 1)
@@ -198,6 +200,38 @@
 #endif
 #endif
 
+/*===========================================================================*/
+/* Voltage scale auto-derivation.                                            */
+/*===========================================================================*/
+
+/*
+ * EM0/EM1 voltage scale: the lowest level supporting the configured HCLK
+ * is derived automatically (1V0 up to 40 MHz, 1V1 up to
+ * VSCALE_1V1_MAX_FREQ).  Override by defining EFR32_EM01VSCALE_SEL in
+ * mcuconf.h.
+ */
+#if !defined(EFR32_EM01VSCALE_SEL)
+#if EFR32_HCLK > VSCALE_1V0_MAX_FREQ
+#define EFR32_EM01VSCALE_SEL            EFR32_EM01_VSCALESEL_1V1
+#else
+#define EFR32_EM01VSCALE_SEL            EFR32_EM01_VSCALESEL_1V0
+#endif
+#endif
+
+/*
+ * EM2/EM3 voltage scale: the lowest level supporting the EM2/EM3 HF clock
+ * (HFRCOEM23) is derived automatically (0V9/1V0 up to 40 MHz — 0V9 has a
+ * slow EM2/EM3 startup — 1V1 up to VSCALE_1V1_MAX_FREQ).  Override by
+ * defining EFR32_EM23VSCALE_SEL in mcuconf.h.
+ */
+#if !defined(EFR32_EM23VSCALE_SEL)
+#if EFR32_HFRCOEM23_ENABLED && (EFR32_HFRCOEM23CLK > VSCALE_1V0_MAX_FREQ)
+#define EFR32_EM23VSCALE_SEL            EFR32_EM23_VSCALESEL_1V1
+#else
+#define EFR32_EM23VSCALE_SEL            EFR32_EM23_VSCALESEL_0V9
+#endif
+#endif
+
 #if EFR32_EM01VSCALE_SEL >= EFR32_EM23VSCALE_SEL
 #if EFR32_EM01VSCALE_SEL == EFR32_EM01_VSCALESEL_1V0
 #define EFR32_EM01_VSCALE                EFR32_EM01_VSCALE_1V0
@@ -224,6 +258,40 @@
 #error "EFR32_HCLK must be lower than VSCALE_1V1_MAX_FREQ"
 #elif (EFR32_HCLK > VSCALE_1V0_MAX_FREQ) && (EFR32_EM01VSCALE_SEL != EFR32_EM01_VSCALESEL_1V1)
 #error "EFR32_EM01VSCALE_SEL must be set to EFR32_EM01_VSCALESEL_1V1 when HCLK > 40 MHz"
+#endif
+
+/*
+ * EM2/EM3 voltage scale vs the EM2/EM3 HF clock: when HFRCOEM23 keeps HCLK
+ * alive in EM2/EM3, its frequency must respect the EM23 voltage scale
+ * (0.9/1.0 V: up to 40 MHz, 1.1 V: up to 80 MHz).
+ */
+#if EFR32_HFRCOEM23_ENABLED && (EFR32_HFRCOEM23CLK > VSCALE_1V0_MAX_FREQ) && \
+    (EFR32_EM23VSCALE_SEL != EFR32_EM23_VSCALESEL_1V1)
+#error "EFR32_EM23VSCALE_SEL must be EFR32_EM23_VSCALESEL_1V1 when EFR32_HFRCOEM23CLK > 40 MHz (EM2/EM3 HCLK)"
+#endif
+
+/*
+ * Flash read wait states (MSC_READCTRL.MODE), derived from HCLK:
+ * WS0 for HCLK <= 40 MHz, WS1 for HCLK <= 80 MHz (requires EM01 vscale 1V1,
+ * enforced above).  hal_lld.c programs this into MSC->READCTRL at boot;
+ * the reset default WS2 is always safe.  Override by defining
+ * EFR32_MSC_READCTRL_MODE (shifted value, e.g. (0UL << 20) for WS0).
+ */
+#define EFR32_FLASH_WS0_MAX_FREQ   40000000UL
+#define EFR32_FLASH_WS1_MAX_FREQ   VSCALE_1V1_MAX_FREQ
+
+#if !defined(EFR32_MSC_READCTRL_MODE)
+#if EFR32_HCLK <= EFR32_FLASH_WS0_MAX_FREQ
+#define EFR32_MSC_READCTRL_MODE    (0UL << 20)   /* WS0: zero wait states */
+#elif EFR32_HCLK <= EFR32_FLASH_WS1_MAX_FREQ
+#define EFR32_MSC_READCTRL_MODE    (1UL << 20)   /* WS1: one wait state */
+#else
+#define EFR32_MSC_READCTRL_MODE    (2UL << 20)   /* WS2: safe default */
+#endif
+#endif
+
+#if (EFR32_HCLK > EFR32_FLASH_WS0_MAX_FREQ) && (EFR32_MSC_READCTRL_MODE == (0UL << 20))
+#error "WS0 flash wait states are not allowed above 40 MHz HCLK"
 #endif
 
 #define EFR32_EM01GRPACLKSEL_NOCLOCK     (1u << 0)
@@ -355,6 +423,71 @@
 #define EFR32_DAC1SELCLK                EFR32_HFRCOEM23CLK
 #endif
 
+/*===========================================================================*/
+/* Clock management.                                                         */
+/*===========================================================================*/
+
+/**
+ * @name    Clock points identifiers for halClockGetPointX()
+ * @note    The frequency reported for each point is derived from the
+ *          compile-time clock configuration (mcuconf.h/board.h). When
+ *          HAL_LLD_USE_CLOCK_MANAGEMENT is enabled, the SYSCLK/HCLK/PCLK/
+ *          RHCLK/HFRCOEM23 points are updated at run-time by
+ *          hal_lld_clock_switch_mode().
+ * @{
+ */
+#define EFR32_CLK_SYSCLK          0U    /**< SYSCLK, selected by CMU_SYSCLKCTRL.  */
+#define EFR32_CLK_HCLK            1U    /**< HFBUSCLK, CPU and bus clock.          */
+#define EFR32_CLK_PCLK            2U    /**< PCLK, peripheral bus clock.           */
+#define EFR32_CLK_RHCLK           3U    /**< Radio HCLK (HCLK / RHCLKPRESC).       */
+#define EFR32_CLK_HFRCODPLL       4U    /**< HFRCODPLL clock.                      */
+#define EFR32_CLK_HFRCOEM23       5U    /**< HFRCOEM23 clock (EM2/EM3 HF clock).   */
+#define EFR32_CLK_FSRCO           6U    /**< FSRCO, 20 MHz.                        */
+#define EFR32_CLK_HFXO            7U    /**< HFXO crystal oscillator.              */
+#define EFR32_CLK_CLKIN0          8U    /**< CLKIN0 external clock input.          */
+#define EFR32_CLK_EM01GRPACLK     9U    /**< EM0/EM1 group A clock.                */
+#define EFR32_CLK_EM01GRPCCLK    10U    /**< EM0/EM1 group C clock.                */
+#define EFR32_CLK_EM23GRPACLK    11U    /**< EM2/EM3 group A clock.                */
+#define EFR32_CLK_EM4GRPACLK     12U    /**< EM4 group A clock.                    */
+#define EFR32_CLK_LFXO           13U    /**< 32.768 kHz crystal oscillator.        */
+#define EFR32_CLK_LFRCO          14U    /**< 32.768 kHz RC oscillator.             */
+#define EFR32_CLK_ULFRCO         15U    /**< 1 kHz ultra-low-power RC oscillator.  */
+#define EFR32_CLK_ARRAY_SIZE     16U    /**< Number of clock points.               */
+/** @} */
+
+/**
+ * @brief   Names of the clock points, for shell commands.
+ */
+#define EFR32_CLK_POINT_NAMES                                                 \
+  {                                                                           \
+    "SYSCLK", "HCLK", "PCLK", "RHCLK", "HFRCODPLL", "HFRCOEM23", "FSRCO",     \
+    "HFXO", "CLKIN0", "EM01GRPACLK", "EM01GRPCCLK", "EM23GRPACLK",            \
+    "EM4GRPACLK", "LFXO", "LFRCO", "ULFRCO"                                   \
+  }
+
+/* Generic aliases, same names as used by the STM32 ports, so that generic
+   shell clock commands (e.g. "clocks") work on SILABS ports too. */
+#define CLK_ARRAY_SIZE            EFR32_CLK_ARRAY_SIZE
+#define CLK_POINT_NAMES           EFR32_CLK_POINT_NAMES
+
+#if defined(HAL_LLD_USE_CLOCK_MANAGEMENT) || defined(__DOXYGEN__)
+/**
+ * @brief   Type of a clock configuration structure.
+ * @details Carries the run-time switchable part of the clock tree, i.e.
+ *          the fields of the CMU_SYSCLKCTRL register: SYSCLK source
+ *          (EFR32_SYSCLKSEL_*), HCLK/PCLK/RHCLK prescalers (EFR32_HPRE_*,
+ *          EFR32_PPRE_*, EFR32_RHPRE_*) and the HFRCO prescaler
+ *          (EFR32_HFRCOPRE_*).
+ */
+typedef struct {
+  uint32_t          sysclkctrl;   /**< Value for the CMU_SYSCLKCTRL register. */
+} halclkcfg_t;
+
+#if !defined(EFR32_CMU_SYSCLKCTRL)
+#define EFR32_CMU_SYSCLKCTRL      (EFR32_SYSCLKSEL | EFR32_HPRE | EFR32_PPRE | EFR32_RHPRE)
+#endif
+#endif /* defined(HAL_LLD_USE_CLOCK_MANAGEMENT) */
+
 
 /* Vector50 = Vector(40 + 4*TIMER0_IRQn) */
 #define EFR32_TIMER1_HANDLER            Vector50
@@ -480,6 +613,15 @@
 #define EFR32_SYSRTC_SEQ_HANDLER        Vector15C
 #define EFR32_SYSRTC_SEQ_NUMBER         SYSRTC_SEQ_IRQn
 
+/* Vector158 = Vector(40 + 4*SYSRTC_APP_IRQn) — group 0 compare/capture/overflow
+   events (GRP0_IF) are signalled on the APP interrupt, not SEQ. */
+#define EFR32_SYSRTC_APP_HANDLER        Vector158
+#define EFR32_SYSRTC_APP_NUMBER         SYSRTC_APP_IRQn
+
+/* Vector104 = Vector(40 + 4*AES_IRQn) */
+#define EFR32_AES_HANDLER               Vector104
+#define EFR32_AES_NUMBER                AES_IRQn
+
 /* VectorBC = Vector(40 + 4*AGC_IRQn) */
 #define EFR32_AGC_HANDLER               VectorBC
 #define EFR32_AGC_NUMBER                AGC_IRQn
@@ -528,6 +670,10 @@
 #define EFR32_LCD_HANDLER               Vector160
 #define EFR32_LCD_NUMBER                LCD_IRQn
 
+/* Vector164 = Vector(40 + 4*KEYSCAN_IRQn) */
+#define EFR32_KEYSCAN_HANDLER           Vector164
+#define EFR32_KEYSCAN_NUMBER            KEYSCAN_IRQn
+
 /*===========================================================================*/
 /* Driver data structures and types.                                         */
 /*===========================================================================*/
@@ -557,9 +703,11 @@ extern "C" {
 
   /**
    * @brief   Enter EM2 (deep sleep). Returns after wake-up interrupt.
-   * @details On EFR32 Series 2, WFI automatically enters EM2 if EM2 is
-   *          enabled. All HF peripherals are stopped; LF peripherals
-   *          (LESENSE, SYSRTC, BURTC, LETIMER) keep running.
+   * @details On EFR32 Series 2, EM2 is entered by WFI with SLEEPDEEP set
+   *          (SLEEPDEEP=0 would only reach EM1). All HF peripherals are
+   *          stopped; LF peripherals (LESENSE, SYSRTC, BURTC, LETIMER)
+   *          keep running. This is the single EM2 entry point — the
+   *          "lowpower" cli hook (cli_pm_lowpower_enter_once) calls it.
    */
   void efr32_enter_em2(void);
 
@@ -585,9 +733,11 @@ extern "C" {
   void efr32_get_lfxo_calibration_values(uint32_t *gain, uint32_t *captune);
   void efr32_escape_hatch(void);
   void hal_lld_init(void);
+  /* Always available: hal.h calls it unconditionally from
+     halClockGetPointX(). */
+  halfreq_t hal_lld_get_clock_point(halclkpt_t clkpt);
 #if defined(HAL_LLD_USE_CLOCK_MANAGEMENT) || defined(__DOXYGEN__)
   bool hal_lld_clock_switch_mode(const halclkcfg_t *ccp);
-  halfreq_t hal_lld_get_clock_point(halclkpt_t clkpt);
 #endif /* defined(HAL_LLD_USE_CLOCK_MANAGEMENT) */
 #ifdef __cplusplus
 }

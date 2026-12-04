@@ -76,8 +76,11 @@
 
 /*
  * LETIM driver system settings.
+ * NOTE: LETIMER0 on FG23 is a 24-bit counter (_LETIMER_CNT_MASK = 0x00FFFFFF),
+ * not 32-bit — SYSTICKv3 models it as 24-bit (ST_INIT_VALUE 0x00FFFFFF).
  */
-#define EFR32_LETIM1_IS_32BITS              TRUE
+#define EFR32_LETIM1_IS_32BITS              FALSE
+#define EFR32_LETIM1_IS_24BITS              TRUE
 #define EFR32_LETIM_MAX_CHANNELS            2
 #define EFR32_LETIM1_CHANNELS               2
 
@@ -117,6 +120,129 @@
  * CRC driver system settings.
  */
 #define EFR32_HAS_GPCRC                     TRUE
+
+/*
+ * TIMER driver system settings (TIMER_COUNT = 5: TIMER0..TIMER4,
+ * exposed as EFR32_TIMER1..5).
+ */
+#define EFR32_HAS_TIMER1                    TRUE
+#define EFR32_HAS_TIMER2                    TRUE
+#define EFR32_HAS_TIMER3                    TRUE
+#define EFR32_HAS_TIMER4                    TRUE
+#define EFR32_HAS_TIMER5                    TRUE
+
+/*
+ * I2C driver system settings (I2C_COUNT = 2: I2C0, I2C1).
+ */
+#define EFR32_HAS_I2C1                      TRUE
+#define EFR32_HAS_I2C2                      TRUE
+
+/*
+ * ADC driver system settings (IADC_COUNT = 1).
+ */
+#define EFR32_HAS_IADC                      TRUE
+
+/*
+ * COMP driver system settings (ACMP_COUNT = 2: ACMP0, ACMP1).
+ */
+#define EFR32_HAS_ACMP1                     TRUE
+#define EFR32_HAS_ACMP2                     TRUE
+
+/*
+ * LCD driver system settings (LCD_COUNT = 1).
+ */
+#define EFR32_HAS_LCD                       TRUE
+
+/*
+ * KEYSCAN driver system settings (KEYSCAN_COUNT = 1).
+ */
+#define EFR32_HAS_KEYSCAN                   TRUE
+
+/*
+ * QEI driver system settings (PCNT_COUNT = 1: PCNT0).
+ */
+#define EFR32_HAS_PCNT0                     TRUE
+
+/*
+ * SIGROUTE driver system settings (PRS_COUNT = 1).
+ * The upper layer is called SIGROUTE because "PRS" is a Silicon Labs
+ * trademark; the hardware peripheral is PRS.
+ */
+#define EFR32_HAS_PRS                       TRUE
+
+/*
+ * SYSRTC driver system settings (SYSRTC_COUNT = 1).
+ */
+#define EFR32_HAS_SYSRTC                    TRUE
+
+/*
+ * AES driver system settings (AES_COUNT = 1).
+ */
+#define EFR32_HAS_AES                       TRUE
+
+/*
+ * BURAM driver system settings (backup RAM, keeps content in EM4).
+ */
+#define EFR32_HAS_BURAM                     TRUE
+
+/*
+ * BURTC driver system settings (BURTC_COUNT = 1: 32-bit backup RTC,
+ * also usable as system tick — SYSTICKv4).
+ */
+#define EFR32_HAS_BURTC                     TRUE
+
+/*
+ * Additional hardware blocks (from the device header of
+ * EFR32FG23B010F512IM48; all FG23 variants share these):
+ *
+ * HAL numbering is 1-based throughout: EFR32_HAS_EUSART1 refers to
+ * hardware EUSART0, EFR32_HAS_TIMER1 to TIMER0, and so on.
+ */
+
+/* VDAC (DAC_COUNT = 1, channels CH0/CH1) — the hardware block behind
+ * EFR32_HAS_DAC1_CH1/CH2 above. */
+#define EFR32_HAS_VDAC                      TRUE
+#define EFR32_VDAC_NUM_CHANNELS             2
+
+/* LCDRF (LCDRF_COUNT = 1) — LCD charge-redistribution/waveform companion
+ * of the LCD controller. */
+#define EFR32_HAS_LCDRF                     TRUE
+
+/* Radio mailboxes (HOSTMAILBOX_COUNT = 1, SEMAILBOX_COUNT = 1) — used by
+ * the RAIL/radio glue to exchange commands with the modem. */
+#define EFR32_HAS_HOSTMAILBOX               TRUE
+#define EFR32_HAS_SEMAILBOX                 TRUE
+
+/* DPLL (DPLL_COUNT = 1) — precision clock source for the radio.
+ * ICACHE (ICACHE_COUNT = 1) — flash instruction cache. */
+#define EFR32_HAS_DPLL                      TRUE
+#define EFR32_HAS_ICACHE                    TRUE
+
+/* LDMA (LDMA_COUNT = 1, CH[8]) — the DMA engine; EFR32_HAS_DMA above refers
+ * to it. LDMAXBAR (LDMAXBAR_COUNT = 1) is the DMA request crossbar. */
+#define EFR32_HAS_LDMA                      TRUE
+#define EFR32_LDMA_NUM_CHANNELS             8
+#define EFR32_HAS_LDMAXBAR                  TRUE
+
+/* RADIOAES (RADIOAES_COUNT = 1) — AES engine inside the radio block;
+ * EFR32_HAS_AES above refers to it. */
+#define EFR32_HAS_RADIOAES                  TRUE
+
+/* PRS has ASYNC_CH[12] + SYNC_CH[4]. */
+#define EFR32_PRS_NUM_CHANNELS              12
+#define EFR32_PRS_NUM_SYNC_CHANNELS         4
+
+/* External interrupt lines (EXT_IRQ_COUNT = 76). */
+#define EFR32_EXT_IRQ_COUNT                 76
+
+/* GPIO pin counts per port (GPIO_Px_COUNT). */
+#define EFR32_GPIO_PA_PINS                  11
+#define EFR32_GPIO_PB_PINS                  4
+#define EFR32_GPIO_PC_PINS                  10
+#define EFR32_GPIO_PD_PINS                  6
+
+/* All five TIMERs are 32-bit on FG23 (_TIMER_CNT_MASK = 0xFFFFFFFF). */
+#define EFR32_TIMERS_ARE_32BITS             TRUE
 
 /*===========================================================================*/
 /* Common.                                                                   */

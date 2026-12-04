@@ -97,26 +97,56 @@ void lcd_lld_init(void) {
 void lcd_lld_start(LCDDriver *lcdp, const LCDConfig *cfg) {
   lcdp->config = cfg;
 
-  if (lcdp->state == LCD_STOP) {
+  if (lcdp->state != LCD_READY) {
     CMU->CLKEN1_SET = CMU_CLKEN1_LCD;
 
-    LCD->EN_CLR = LCD_EN_EN;
+    /* LCD clock: LFRCO selected by default in LCDCLKCTRL, but the LFRCO
+       itself must be enabled or the display gets no clock (blank screen). */
+    CMU->CLKEN0_SET = CMU_CLKEN0_LFRCO;
+    CMU->LCDCLKCTRL = CMU_LCDCLKCTRL_CLKSEL_LFRCO;
 
-    /* Display control: mux mode, wave type. */
+    /* Allocate segment/common outputs (fixed pin mapping on xG23). */
+    GPIO->LCDSEG = cfg->seg_enable & _GPIO_LCDSEG_MASK;
+    GPIO->LCDCOM = cfg->com_enable & _GPIO_LCDCOM_MASK;
+
+    LCD->EN_CLR = LCD_EN_EN;
+    /* Wait until the disable has propagated (WSTATIC fields need EN=0). */
+    while ((LCD->EN & LCD_EN_DISABLING) != 0U) {}
+
+    /* LCDCLK prescaler (CTRL PRESCALE). */
+    LCD->CTRL = (LCD->CTRL & ~_LCD_CTRL_PRESCALE_MASK)
+                | ((cfg->presc << _LCD_CTRL_PRESCALE_SHIFT)
+                   & _LCD_CTRL_PRESCALE_MASK);
+
+    /* Display control: mux, bias (voltage levels), wave, charge redist. */
     LCD->DISPCTRL = (LCD->DISPCTRL & ~(_LCD_DISPCTRL_MUX_MASK |
-                                        _LCD_DISPCTRL_WAVE_MASK))
+                                        _LCD_DISPCTRL_BIAS_MASK |
+                                        _LCD_DISPCTRL_WAVE_MASK |
+                                        _LCD_DISPCTRL_CHGRDST_MASK))
                     | (cfg->mux & _LCD_DISPCTRL_MUX_MASK)
-                    | (cfg->wave & _LCD_DISPCTRL_WAVE_MASK);
+                    | (cfg->bias & _LCD_DISPCTRL_BIAS_MASK)
+                    | (cfg->wave & _LCD_DISPCTRL_WAVE_MASK)
+                    | (cfg->charge_redist & _LCD_DISPCTRL_CHGRDST_MASK);
 
     /* Frame rate. */
     if (cfg->frame_rate != 0U) {
       LCD->FRAMERATE = cfg->frame_rate;
     }
 
-    /* Bias control: contrast + DMA mode for display updates. */
-    LCD->BIASCTRL = (LCD->BIASCTRL & ~_LCD_BIASCTRL_DMAMODE_MASK)
-                    | LCD_BIASCTRL_DMAMODE_DMADISPLAY
-                    | (cfg->contrast & ~_LCD_BIASCTRL_DMAMODE_MASK);
+    /* Analog bias: operating mode (charge pump), VLCD contrast level,
+       DMA mode for display updates. VLCD=0 would blank the panel, so a
+       config contrast of 0 falls back to EFR32_LCD_CONTRAST_DEFAULT. */
+    {
+      uint32_t contrast = (cfg->contrast != 0U) ? cfg->contrast
+                                                : EFR32_LCD_CONTRAST_DEFAULT;
+      LCD->BIASCTRL = (LCD->BIASCTRL & ~(_LCD_BIASCTRL_MODE_MASK |
+                                         _LCD_BIASCTRL_VLCD_MASK |
+                                         _LCD_BIASCTRL_DMAMODE_MASK))
+                      | (cfg->mode & _LCD_BIASCTRL_MODE_MASK)
+                      | ((contrast << _LCD_BIASCTRL_VLCD_SHIFT)
+                         & _LCD_BIASCTRL_VLCD_MASK)
+                      | LCD_BIASCTRL_DMAMODE_DMADISPLAY;
+    }
 
     /* Clear segment data. */
     LCD->SEGD0 = 0U; LCD->SEGD1 = 0U; LCD->SEGD2 = 0U; LCD->SEGD3 = 0U;
@@ -133,7 +163,7 @@ void lcd_lld_start(LCDDriver *lcdp, const LCDConfig *cfg) {
     /* Allocate DMA stream for SEGD updates. */
 #if defined(EFR32_DMA_REQUIRED)
     if (EFR32_LCD_DMA_STREAM >= 0 && lcdp->dma == NULL) {
-      lcdp->dma = dmaStreamAlloc(EFR32_LCD_DMA_STREAM,
+      lcdp->dma = dmaStreamAllocI(EFR32_LCD_DMA_STREAM,
                                   EFR32_LCD_DMA_IRQ_PRIORITY, NULL, NULL);
     }
 #endif
@@ -148,7 +178,7 @@ void lcd_lld_stop(LCDDriver *lcdp) {
   if (lcdp->state == LCD_READY) {
 #if defined(EFR32_DMA_REQUIRED)
     if (lcdp->dma != NULL) {
-      dmaStreamFree(lcdp->dma);
+      dmaStreamFreeI(lcdp->dma);
       lcdp->dma = NULL;
     }
 #endif
@@ -156,6 +186,14 @@ void lcd_lld_stop(LCDDriver *lcdp) {
     LCD->IEN = 0U;
     LCD->IF_CLR = _LCD_IF_MASK;
     LCD->EN_CLR = LCD_EN_EN;
+    /* Wait for the disable to propagate before gating the bus clock —
+       touching the peripheral with its clock off bus-faults. */
+    {
+      volatile uint32_t sp = 1000000UL;
+      while (((LCD->EN & LCD_EN_DISABLING) != 0U) && (--sp != 0U)) {}
+    }
+    GPIO->LCDSEG = 0U;
+    GPIO->LCDCOM = 0U;
     CMU->CLKEN1_CLR = CMU_CLKEN1_LCD;
     lcdp->state = LCD_STOP;
     lcdp->config = NULL;
