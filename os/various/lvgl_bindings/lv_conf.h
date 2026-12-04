@@ -35,8 +35,11 @@
 /*--------------------------------------------------------------------------*/
 /* Display / color.                                                          */
 /*--------------------------------------------------------------------------*/
-/* RGB565: the i.MX23 port flushes through the PXP, which converts to the
-   LCDIF's XRGB8888 framebuffer (see devices_lib/lvgl_imx23). */
+/* Default color format: RGB565 (16 bpp) — compact, and the usual choice for
+   small embedded displays. Ports whose display controller needs another
+   format (or a hardware pixel-conversion step) override this per project
+   with -DLV_COLOR_FORMAT_DEFAULT=... and handle the flush in their LVGL
+   port glue. */
 #define LV_COLOR_FORMAT_DEFAULT     LV_COLOR_FORMAT_RGB565
 
 /*--------------------------------------------------------------------------*/

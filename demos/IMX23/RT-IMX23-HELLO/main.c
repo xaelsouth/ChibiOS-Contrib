@@ -405,7 +405,7 @@ static void cmd_mac(BaseSequentialStream *chp, int argc, char *argv[]) {
 }
 #endif /* BOARD_ENC28J60 */
 
-#include "imx23_dcp.h"
+#include "mxs_dcp.h"
 
 #if defined(BOARD_IMX23_EVK)
 #include "imx23_gpmi_nand.h"
@@ -422,14 +422,54 @@ static uint32_t lfs_base_lblock(void) {
   return imx23_romboot_lfs_base(&IMX23NAND1, IMX23_ROMBOOT_RESERVE_BLOCKS);
 }
 
+/* nand_lfs_bd_t operations wrapping the GPMI NAND logical block device. */
+static uint32_t nand_bd_lblocks(void *ctx) {
+
+  return imx23_nand_lblocks((IMX23NANDDriver *)ctx);
+}
+
+static int nand_bd_lread(void *ctx, uint32_t lblock, uint32_t off,
+                         uint8_t *buf, uint32_t len) {
+
+  return imx23_nand_lread((IMX23NANDDriver *)ctx, lblock, off, buf, len);
+}
+
+static int nand_bd_lwrite_page(void *ctx, uint32_t lblock, uint32_t page,
+                               const uint8_t *data, uint32_t len) {
+
+  return imx23_nand_lwrite_page((IMX23NANDDriver *)ctx, lblock, page, data,
+                                len);
+}
+
+static int nand_bd_lerase(void *ctx, uint32_t lblock) {
+
+  return imx23_nand_lerase((IMX23NANDDriver *)ctx, lblock);
+}
+
+/* page_size/block_size are filled in by nand_ensure() once the chip is
+   probed. */
+static nand_lfs_bd_t nand_bd = {
+  .ctx         = &IMX23NAND1,
+  .page_size   = 0U,
+  .block_size  = 0U,
+  .lblocks     = nand_bd_lblocks,
+  .lread       = nand_bd_lread,
+  .lwrite_page = nand_bd_lwrite_page,
+  .lerase      = nand_bd_lerase,
+};
+
 /* Lazily initialize the GPMI NAND (the BBT scan takes a moment). */
 static int nand_ensure(void) {
 
   if (!nand_ready) {
+    const imx23_nand_geo_t *g;
     int rc = imx23_nand_init(&IMX23NAND1, 0U);
     if (rc != IMX23_NAND_OK) {
       return rc;
     }
+    g = imx23_nand_geo(&IMX23NAND1);
+    nand_bd.page_size  = g->page_size;
+    nand_bd.block_size = g->block_size;
     nand_ready = true;
   }
   return IMX23_NAND_OK;
@@ -549,7 +589,7 @@ static void cmd_nand(BaseSequentialStream *chp, int argc, char *argv[]) {
              (unsigned long)g->blocks, (unsigned long)g->pages);
     chprintf(chp, "BCH: ecc %u bits/512B, %u chunks, layout0=0x%08lx layout1=0x%08lx\r\n",
              g->ecc_strength, g->ecc_chunks,
-             (unsigned long)g->layout0, (unsigned long)g->layout1);
+             (unsigned long)IMX23NAND1.layout0, (unsigned long)IMX23NAND1.layout1);
     for (b = 0U; b < g->blocks; b++) {
       if (imx23_nand_is_bad(&IMX23NAND1, b)) {
         bad++;
@@ -730,7 +770,7 @@ static void cmd_lfs(BaseSequentialStream *chp, int argc, char *argv[]) {
       chprintf(chp, "nand init failed: %d\r\n", rc);
       return;
     }
-    rc = nand_lfs_mount(&nand_lfs, &IMX23NAND1, lfs_base_lblock(), format);
+    rc = nand_lfs_mount(&nand_lfs, &nand_bd, lfs_base_lblock(), format);
     chprintf(chp, "lfs mount: %s (%d)\r\n",
              rc == LFS_ERR_OK ? "OK" : "FAILED", rc);
     return;
@@ -814,6 +854,109 @@ static void cmd_lfs(BaseSequentialStream *chp, int argc, char *argv[]) {
 
   chprintf(chp, "usage: lfs mount [format]|ls [path]|cat <path>|write <path> <text>|rm <path>|unmount\r\n");
 }
+
+/*
+ * "sbtool [lfs-in [lfs-out]]" - repack a firmware image for NAND boot.
+ *
+ * The distributed image is AES-128-CBC (zero IV) encrypted with the
+ * well-known all-zero key. sbtool decrypts it with that key and
+ * re-encrypts it with the device-unique DCP key (OTP-derived) into the
+ * output file (AES-128-CBC, zero IV). Feed the output file to
+ * kobs-ng/elftosb on the host to build the .sb bootstream that programs
+ * NAND flash; the BootROM/DCP on this device decrypts it with the same
+ * unique key.
+ *
+ * Defaults: in = update.bin (as uploaded via HTTPS/TFTP), out =
+ * update_enc.bin.
+ */
+static void cmd_sbtool(BaseSequentialStream *chp, int argc, char *argv[]) {
+  static const uint8_t zero_key[16] = { 0 };
+  const char *in_name  = (argc >= 1U) ? argv[0] : "update.bin";
+  const char *out_name = (argc >= 2U) ? argv[1] : "update_enc.bin";
+  uint8_t *in = NULL, *tmp = NULL, *out = NULL;
+  uint8_t iv_in[16], iv_out[16];
+  lfs_file_t fi, fo;
+  lfs_ssize_t n;
+  uint32_t total = 0U;
+  int rc = MXS_DCP_OK;
+
+  if (!nand_lfs.mounted) {
+    chprintf(chp, "lfs not mounted\r\n");
+    return;
+  }
+  if (mxs_dcp_init(&MXSDCP1) != MXS_DCP_OK) {
+    chprintf(chp, "dcp init failed\r\n");
+    return;
+  }
+
+  in  = malloc(MXS_DCP_CHUNK);
+  tmp = malloc(MXS_DCP_CHUNK);
+  out = malloc(MXS_DCP_CHUNK);
+  if (in == NULL || tmp == NULL || out == NULL) {
+    chprintf(chp, "out of memory\r\n");
+    goto done;
+  }
+  if (lfs_file_open(&nand_lfs.lfs, &fi, in_name, LFS_O_RDONLY) != LFS_ERR_OK) {
+    chprintf(chp, "cannot open %s\r\n", in_name);
+    rc = MXS_DCP_ERR_HW;
+    goto done;
+  }
+  if (lfs_file_open(&nand_lfs.lfs, &fo, out_name,
+                    LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC) != LFS_ERR_OK) {
+    chprintf(chp, "cannot create %s\r\n", out_name);
+    lfs_file_close(&nand_lfs.lfs, &fi);
+    rc = MXS_DCP_ERR_HW;
+    goto done;
+  }
+
+  memset(iv_in, 0, sizeof(iv_in));      /* CBC, zero IV on both sides */
+  memset(iv_out, 0, sizeof(iv_out));
+  while ((n = lfs_file_read(&nand_lfs.lfs, &fi, in, MXS_DCP_CHUNK)) > 0) {
+    uint32_t len = (uint32_t)n;
+    uint32_t pad = (16U - (len % 16U)) % 16U;
+    uint8_t ct_blk[16];
+
+    if (pad != 0U) {                    /* pad final chunk to AES block */
+      memset(in + len, 0xFF, pad);
+      len += pad;
+    }
+    memcpy(ct_blk, in + len - 16U, 16U);  /* save last ciphertext block */
+    /* decrypt with the zero distribution key (input CBC chain) */
+    rc = mxs_dcp_aes128(&MXSDCP1, in, tmp, len, zero_key,
+                          MXS_DCP_KEY_SLOT(0), false, true, iv_in);
+    if (rc != MXS_DCP_OK) {
+      break;
+    }
+    /* re-encrypt with the device-unique key (output CBC chain) */
+    rc = mxs_dcp_aes128(&MXSDCP1, tmp, out, len, NULL,
+                          MXS_DCP_KEY_UNIQUE, true, true, iv_out);
+    if (rc != MXS_DCP_OK) {
+      break;
+    }
+    if (lfs_file_write(&nand_lfs.lfs, &fo, out, len) != (lfs_ssize_t)len) {
+      rc = MXS_DCP_ERR_HW;
+      break;
+    }
+    total += len;
+    memcpy(iv_in, ct_blk, 16U);
+    memcpy(iv_out, out + len - 16U, 16U);
+  }
+  if (n < 0) {
+    rc = MXS_DCP_ERR_HW;              /* read error */
+  }
+  lfs_file_close(&nand_lfs.lfs, &fo);
+  lfs_file_close(&nand_lfs.lfs, &fi);
+
+  chprintf(chp, "sbtool %s -> %s: %s, %lu bytes (AES-128-CBC zero key -> "
+           "device-unique DCP key)\r\n",
+           in_name, out_name, rc == MXS_DCP_OK ? "OK" : "FAILED",
+           (unsigned long)total);
+
+done:
+  free(in);
+  free(tmp);
+  free(out);
+}
 #endif /* BOARD_IMX23_EVK */
 
 /*
@@ -843,7 +986,7 @@ static void cmd_dcp(BaseSequentialStream *chp, int argc, char *argv[]) {
   int rc;
   unsigned i;
 
-  if (imx23_dcp_init(&IMX23DCP1) != IMX23_DCP_OK) {
+  if (mxs_dcp_init(&MXSDCP1) != MXS_DCP_OK) {
     chprintf(chp, "dcp init failed\r\n");
     return;
   }
@@ -855,16 +998,16 @@ static void cmd_dcp(BaseSequentialStream *chp, int argc, char *argv[]) {
 
   if (strcmp(argv[0], "info") == 0) {
     chprintf(chp, "DCP capability1 = 0x%08lx (AES128=%lu SHA1=%lu SHA256=%lu)\r\n",
-             (unsigned long)IMX23_REG(IMX23_DCP_CAPABILITY1),
-             (unsigned long)(IMX23_REG(IMX23_DCP_CAPABILITY1) & 1U),
-             (unsigned long)((IMX23_REG(IMX23_DCP_CAPABILITY1) >> 16) & 1U),
-             (unsigned long)((IMX23_REG(IMX23_DCP_CAPABILITY1) >> 16) & 4U));
+             (unsigned long)IMX23_REG(MXS_DCP_CAPABILITY1),
+             (unsigned long)(IMX23_REG(MXS_DCP_CAPABILITY1) & 1U),
+             (unsigned long)((IMX23_REG(MXS_DCP_CAPABILITY1) >> 16) & 1U),
+             (unsigned long)((IMX23_REG(MXS_DCP_CAPABILITY1) >> 16) & 4U));
     return;
   }
 
   if (strcmp(argv[0], "sha256") == 0) {
     const char *msg = (argc >= 2U) ? argv[1] : "abc";
-    rc = imx23_dcp_sha256(&IMX23DCP1, (const uint8_t *)msg, strlen(msg), buf);
+    rc = mxs_dcp_sha256(&MXSDCP1, (const uint8_t *)msg, strlen(msg), buf);
     chprintf(chp, "sha256(\"%s\") rc=%d: ", msg, rc);
     for (i = 0U; i < 32U; i++) {
       chprintf(chp, "%02x", buf[i]);
@@ -877,16 +1020,16 @@ static void cmd_dcp(BaseSequentialStream *chp, int argc, char *argv[]) {
 
   if (strcmp(argv[0], "aes") == 0) {
     uint8_t ct[16], pt[16];
-    rc = imx23_dcp_aes128(&IMX23DCP1, fips_pt, ct, 16U, fips_key, 0U,
+    rc = mxs_dcp_aes128(&MXSDCP1, fips_pt, ct, 16U, fips_key, 0U,
                           true, false, NULL);
-    if (rc != IMX23_DCP_OK || memcmp(ct, fips_ct, 16U) != 0U) {
+    if (rc != MXS_DCP_OK || memcmp(ct, fips_ct, 16U) != 0U) {
       chprintf(chp, "AES-128-ECB encrypt FAILED rc=%d\r\n", rc);
       return;
     }
-    rc = imx23_dcp_aes128(&IMX23DCP1, ct, pt, 16U, fips_key, 0U,
+    rc = mxs_dcp_aes128(&MXSDCP1, ct, pt, 16U, fips_key, 0U,
                           false, false, NULL);
     chprintf(chp, "AES-128-ECB %s\r\n",
-             (rc == IMX23_DCP_OK && memcmp(pt, fips_pt, 16U) == 0U)
+             (rc == MXS_DCP_OK && memcmp(pt, fips_pt, 16U) == 0U)
              ? "SELFTEST OK" : "FAILED");
     return;
   }
@@ -894,16 +1037,16 @@ static void cmd_dcp(BaseSequentialStream *chp, int argc, char *argv[]) {
   if (strcmp(argv[0], "unique") == 0) {
     uint8_t ct[16], pt[16];
     memcpy(buf, fips_pt, 16U);
-    rc = imx23_dcp_aes128(&IMX23DCP1, buf, ct, 16U, NULL,
-                          IMX23_DCP_KEY_UNIQUE, true, false, NULL);
-    if (rc != IMX23_DCP_OK) {
+    rc = mxs_dcp_aes128(&MXSDCP1, buf, ct, 16U, NULL,
+                          MXS_DCP_KEY_UNIQUE, true, false, NULL);
+    if (rc != MXS_DCP_OK) {
       chprintf(chp, "unique-key encrypt FAILED rc=%d\r\n", rc);
       return;
     }
-    rc = imx23_dcp_aes128(&IMX23DCP1, ct, pt, 16U, NULL,
-                          IMX23_DCP_KEY_UNIQUE, false, false, NULL);
+    rc = mxs_dcp_aes128(&MXSDCP1, ct, pt, 16U, NULL,
+                          MXS_DCP_KEY_UNIQUE, false, false, NULL);
     chprintf(chp, "device-unique-key roundtrip %s\r\n",
-             (rc == IMX23_DCP_OK && memcmp(pt, buf, 16U) == 0U)
+             (rc == MXS_DCP_OK && memcmp(pt, buf, 16U) == 0U)
              ? "OK" : "FAILED");
     return;
   }
@@ -915,16 +1058,16 @@ static void cmd_dcp(BaseSequentialStream *chp, int argc, char *argv[]) {
     static const uint8_t iv[16] = { 0 };
     uint8_t ct[16], pt[16];
     memcpy(ct, fips_pt, 16U);   /* pretend this is the zero-key ciphertext */
-    rc = imx23_dcp_aes128(&IMX23DCP1, ct, pt, 16U, zero_key, 0U,
+    rc = mxs_dcp_aes128(&MXSDCP1, ct, pt, 16U, zero_key, 0U,
                           false, true, iv);
-    if (rc != IMX23_DCP_OK) {
+    if (rc != MXS_DCP_OK) {
       chprintf(chp, "zero-key decrypt FAILED rc=%d\r\n", rc);
       return;
     }
-    rc = imx23_dcp_aes128(&IMX23DCP1, pt, ct, 16U, NULL,
-                          IMX23_DCP_KEY_UNIQUE, true, true, iv);
+    rc = mxs_dcp_aes128(&MXSDCP1, pt, ct, 16U, NULL,
+                          MXS_DCP_KEY_UNIQUE, true, true, iv);
     chprintf(chp, "reencrypt zero->unique %s (rc=%d)\r\n",
-             rc == IMX23_DCP_OK ? "OK" : "FAILED", rc);
+             rc == MXS_DCP_OK ? "OK" : "FAILED", rc);
     return;
   }
 
@@ -945,6 +1088,7 @@ static const ShellCommand commands[] = {
   { "exec", cmd_exec },
   { "adc", cmd_adc },
   { "keypad", cmd_keypad },
+  { "sbtool", cmd_sbtool },
 #endif
   { "dcp", cmd_dcp },
 #if HAL_USE_USB
@@ -1077,7 +1221,7 @@ int main(void) {
 #if defined(BOARD_IMX23_EVK)
   /* Mount NAND LittleFS at startup and expose it over TFTP (UDP 69). */
   if (nand_ensure() == IMX23_NAND_OK && !nand_lfs.mounted) {
-    int rc = nand_lfs_mount(&nand_lfs, &IMX23NAND1, lfs_base_lblock(), false);
+    int rc = nand_lfs_mount(&nand_lfs, &nand_bd, lfs_base_lblock(), false);
     if (rc == LFS_ERR_OK) {
       log_line("NAND LittleFS mounted");
 #if HAL_USE_USB

@@ -21,9 +21,9 @@
 # Project name.
 PROJECT = ch
 
-# Board selection: IMX23_OLIMEX_IMX233 (64MB) or IMX23_EVK (128MB).
+# Board selection: IMX233_OLINUXINO_MINI (64MB) or IMX23_EVK (128MB).
 # The board's board.h defines IMX23_RAM_SIZE, which sizes the memory map.
-BOARD ?= IMX23_OLIMEX_IMX233
+BOARD ?= IMX233_OLINUXINO_MINI
 
 # Imported source files and paths.
 CHIBIOS := ../../../../ChibiOS
@@ -58,19 +58,21 @@ include $(CHIBIOS)/os/various/shell/shell.mk
 ALLCSRC += $(CHIBIOS_CONTRIB)/os/various/devices_lib/ethernet/enc28j60_lld.c
 ALLINC += $(CHIBIOS_CONTRIB)/os/various/devices_lib/ethernet
 
+# MXS DCP hardware crypto (devices_lib/crypto) — used by dcp/sbtool cmds.
+include $(CHIBIOS_CONTRIB)/os/various/devices_lib/crypto/mxs_dcp.mk
+
 # Generic matrix keypad (devices_lib/keypad).
 include $(CHIBIOS_CONTRIB)/os/various/devices_lib/keypad/keypad.mk
 
-# GPMI+BCH NAND driver (devices_lib/nand) + bitmap + LittleFS.
-ALLCSRC += $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand/imx23_gpmi_nand.c \
-           $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand/imx23_romboot.c \
-           $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand/nand_lfs.c \
-           $(CHIBIOS_CONTRIB)/os/various/bitmap.c \
-           $(CHIBIOS)/ext/littlefs/lfs.c \
+# Generic NAND support (chip DB + LittleFS binding, devices_lib/nand).
+# The i.MX23 GPMI+BCH controller driver and the ROM boot writer are part of
+# the port (os/hal/ports/IMX23/IMX23xx, see platform.mk).
+include $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand/nand.mk
+
+# LittleFS itself.
+ALLCSRC += $(CHIBIOS)/ext/littlefs/lfs.c \
            $(CHIBIOS)/ext/littlefs/lfs_util.c
-ALLINC += $(CHIBIOS_CONTRIB)/os/various/devices_lib/nand \
-          $(CHIBIOS_CONTRIB)/os/various \
-          $(CHIBIOS)/ext/littlefs
+ALLINC += $(CHIBIOS)/ext/littlefs
 
 # TLSF constant-time allocator (used by littlefs via USE_TLSF_HEAP).
 # Newlib syscall stubs (tlsf error paths call printf -> newlib stdio).
@@ -99,10 +101,11 @@ include $(CHIBIOS_CONTRIB)/os/various/mbedtls_bindings/mbedtls.mk
 # Network services: telnetd (TCP/23), TFTP + HTTPS on LittleFS.
 include $(CHIBIOS_CONTRIB)/os/various/devices_lib/net_services/net_services.mk
 
-# LVGL + i.MX23 LCDIF/PXP port layer (EVK has the 4.3" LCD).
+# LVGL + i.MX23 LCDIF/PXP port layer (EVK has the 4.3" LCD; the LVGL port
+# layer itself is demo-local, see lvgl/).
 ifeq ($(BOARD),IMX23_EVK)
 include $(CHIBIOS_CONTRIB)/os/various/lvgl_bindings/lvgl.mk
-include $(CHIBIOS_CONTRIB)/os/various/devices_lib/lvgl_imx23/lvgl_imx23.mk
+include lvgl/lvgl.mk
 endif
 
 ##############################################################################
@@ -117,7 +120,7 @@ LDSCRIPT = $(BUILDDIR)/IMX23.ld
 # C sources that can be compiled in ARM or THUMB mode.
 CSRC = $(ALLCSRC) \
        main.c \
-       mbedtls_platform.c
+       mbedtls/mbedtls_platform.c
 
 # C++ sources.
 CPPSRC = $(ALLCPPSRC)
@@ -139,6 +142,10 @@ ASMSRC = $(ALLASMSRC)
 
 # List ASM with preprocessor source files here.
 ASMXSRC = $(ALLXASMSRC)
+
+# Configuration files directory (chconf.h, halconf.h, mcuconf.h, lwipopts.h,
+# mbedtls_config.h).
+CONFDIR = cfg
 
 # Inclusion directories.
 INCDIR = $(CONFDIR) $(ALLINC)
@@ -191,7 +198,7 @@ CPPWARN = -Wall -Wextra -Wundef
 # MBEDTLS_CONFIG_H guard then suppresses mbedtls's default config.
 UDEFS = -DSHELL_CMD_TEST_ENABLED=FALSE -DLFS_THREADSAFE=0 -DLFS_NO_DEBUG=1 -DLFS_NO_WARN=1 -DLFS_CONFIG=nand_lfs_config.h -DUSE_TLSF_HEAP=1 -include $(CURDIR)/cfg/mbedtls_config.h
 UADEFS =
-UINCDIR =
+UINCDIR = mbedtls
 ULIBDIR =
 ULIBS =
 
@@ -232,4 +239,18 @@ $(BUILDDIR)/IMX23.ld: $(STARTUPLD)/IMX23.ld $(BOARDINC)/board.h
 upload: $(BUILDDIR)/$(PROJECT).bin
 	@echo "Load $(BUILDDIR)/$(PROJECT).bin at 0x40000000 and jump (bootstream)"
 
-.PHONY: upload
+# Create an .sb bootstream (i.MX23 ROM USB boot) from the ELF and print the
+# sb_loader command to push it over USB HID recovery mode.
+# bootlets/$(BOARD)/bootlets.bd is a template: %CHIBIOS_ELF% is replaced at
+# build time with the absolute path of the built ELF (elftosb resolves the
+# other source paths relative to the make working directory).
+# env -u LD_LIBRARY_PATH: elftosb is C++ and must not pick up a foreign
+# libstdc++ from LD_LIBRARY_PATH.
+elftosb: $(BUILDDIR)/$(PROJECT).elf
+	sed -e 's|%CHIBIOS_ELF%|$(CURDIR)/$(BUILDDIR)/$(PROJECT).elf|g' \
+	    bootlets/$(BOARD)/bootlets.bd > $(BUILDDIR)/bootlets.bd
+	env -u LD_LIBRARY_PATH tools/elftosb --debug --zero-key \
+	    -c $(BUILDDIR)/bootlets.bd -o $(BUILDDIR)/$(PROJECT).sb
+	@echo "sudo tools/sb_loader -d -p hid $(BUILDDIR)/$(PROJECT).sb"
+
+.PHONY: upload elftosb
