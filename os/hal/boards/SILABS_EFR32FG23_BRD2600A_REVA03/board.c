@@ -93,22 +93,27 @@ void boardInit(void) {
  * Linear segment index = COM * 20 + segment line.
  *
  * Digit map from SL_SEGMENT_LCD_EFM_DISPLAY_DEF (ce322_1002 config),
- * segment order a..g; digit pos 0 = rightmost (#1) .. pos 4 = leftmost (#5).
+ * segment order a..g; map index 0 = leftmost (#5) .. index 4 = rightmost (#1).
  */
+/* Order: index 0 = leftmost digit (#5) .. index 4 = rightmost (#1), matching
+   the SDK EFM_DISPLAY_DEF layout and lcd_write_number() (pos 0 = leftmost). */
 static const uint8_t board_lcd_digit_map[5][8] = {
-  /* #1: com={3,2,0,0,1,2,1} bit={S00,S01,S01,S00,S00,S00,S01} */
-  { 60, 41,  1,  0, 20, 40, 21, 0xFF },
-  /* #2: com={3,3,1,0,1,2,2} bit={S02,S03,S03,S02,S02,S02,S03} */
-  { 64, 65, 25,  4, 24, 44, 45, 0xFF },
-  /* #3: com={3,3,1,0,1,2,2} bit={S04,S05,S05,S04,S04,S04,S05} */
-  { 66, 67, 27,  6, 26, 46, 47, 0xFF },
-  /* #4: com={3,2,0,0,1,2,1} bit={S06,S07,S07,S06,S06,S06,S07} */
-  { 78, 59, 19, 18, 38, 58, 39, 0xFF },
   /* #5: com={3,2,1,0,1,3,2} bit={S09,S09,S09,S09,S08,S08,S08} */
   { 70, 50, 30, 10, 28, 68, 48, 0xFF },
+  /* #4: com={3,2,0,0,1,2,1} bit={S06,S07,S07,S06,S06,S06,S07} */
+  { 78, 59, 19, 18, 38, 58, 39, 0xFF },
+  /* #3: com={3,3,1,0,1,2,2} bit={S04,S05,S05,S04,S04,S04,S05} */
+  { 66, 67, 27,  6, 26, 46, 47, 0xFF },
+  /* #2: com={3,3,1,0,1,2,2} bit={S02,S03,S03,S02,S02,S02,S03} */
+  { 64, 65, 25,  4, 24, 44, 45, 0xFF },
+  /* #1: com={3,2,0,0,1,2,1} bit={S00,S01,S01,S00,S00,S00,S01} */
+  { 60, 41,  1,  0, 20, 40, 21, 0xFF },
 };
 
-/* Icons: P2=C0/S03, P3=C0/S05, P4=C0/S08, P5=C3/S07, P6=C3/S01, DEGC=C3/S07. */
+/* Icons (logical seg -> physical line via the pin map above, index = COM*20+line):
+   P2=C0/S03->5, P3=C0/S05->7, P4=C0/S08->8, P5=C3/S07->79, P6=C3/S01->61,
+   DEGC=C3/S07->79.  NOTE: P5 and DEGC are the SAME physical segment on the
+   CE322-1002 glass (verified on BRD2600A: lighting P2..P6 also lights °C). */
 static const uint8_t board_lcd_icon_map[BOARD_LCD_NUM_ICONS] = {
   5, 7, 8, 79, 61, 79
 };
@@ -128,8 +133,8 @@ const LCDConfig board_lcd_config = {
   .wave         = EFR32_LCD_WAVE_LOPOWER,
   .mode         = EFR32_LCD_MODE_CHARGEPUMP,
   .charge_redist= EFR32_LCD_CHGRDST_DISABLE,
-  .presc        = 63U,              /* LCDCLK = LFRCO/64 = 512 Hz */
-  .frame_rate   = 1U,               /* 512/2/8 -> 32 Hz frame rate */
+  .presc        = 63U,              /* Divide 32.768 kHz LCDCLK by 64. */
+  .frame_rate   = 1U,               /* Divide by 2: 32 Hz with four COMs. */
   .contrast     = EFR32_LCD_CONTRAST_DEFAULT,
   .seg_enable   = 0x000FFFFFU,      /* all 20 segment outputs */
   .com_enable   = 0x0000000FU,      /* all 4 COM outputs */

@@ -35,15 +35,32 @@ void qei_lld_init(void) {
 }
 
 /* Wait for PCNT SYNCBUSY to clear. In external-clock mode (CLKSEL=PCNTS0)
-   the LF register sync runs on the S0 clock, so we must feed S0 pulses via
-   PRS SWPULSE on the configured channel, otherwise SYNCBUSY never clears and
-   writes to PCNT registers would stall the bus (per the xG23 PCNT example). */
+   the LF register sync runs on the S0 clock, so we must feed S0 edges on the
+   configured PRS channel, otherwise SYNCBUSY never clears and writes to PCNT
+   registers would stall the bus.
+   NOTE: ASYNC_SWPULSE alone is a one-EM01GRPACLK-cycle (~50 ns) pulse — too
+   narrow for the CMU PCNTS0 glitch-free mux synchronizer, so switching
+   CLKSEL to PCNTS0 while S0 is idle never completes and the domain stays
+   dead (verified on BRD2600A). Toggle ASYNC_SWLEVEL with a wide high/low
+   instead: those edges reliably clock both the CMU switch and the PCNT LF
+   sync domain. SWPULSE pulses still count in CNT once the domain is alive. */
 static void pcnt_sync_wait(uint32_t s0prs) {
-  volatile uint32_t guard = 4000000UL;
+  /* ~1 ms per level at 19 MHz HCLK: wide enough for the CMU PCNTS0 mux
+     synchronizer (narrow SWPULSE pulses get swallowed — verified on
+     BRD2600A). Bounded: worst case ~0.4 s when the domain is dead. */
+  volatile uint32_t guard = 200U;
+  uint32_t mask = s0prs < 12U ? (1U << s0prs) : 0U;
+  uint32_t original_level = mask != 0U ? PRS->ASYNC_SWLEVEL & mask : 0U;
   while (((PCNT0->SYNCBUSY & _PCNT_SYNCBUSY_MASK) != 0U) && (--guard != 0U)) {
-    if (s0prs < 12U) {
-      PRS->ASYNC_SWPULSE = (1U << s0prs);
+    if (mask != 0U) {
+      PRS->ASYNC_SWLEVEL_SET = mask;
+      for (volatile uint32_t d = 0U; d < 20000U; d++) {}
+      PRS->ASYNC_SWLEVEL_CLR = mask;
+      for (volatile uint32_t d = 0U; d < 20000U; d++) {}
     }
+  }
+  if (original_level != 0U) {
+    PRS->ASYNC_SWLEVEL_SET = mask;
   }
 }
 
@@ -63,21 +80,45 @@ void qei_lld_start(QEIDriver *qp) {
     CMU->CLKEN0_SET = CMU_CLKEN0_PRS;   /* needed to pump SWPULSE below */
     PCNT0->CMD_SET = PCNT_CMD_CORERST;
     pcnt_sync_wait(12U);   /* domain still on EM23GRPACLK here */
+    /* Route PRS async channels into S0IN/S1IN BEFORE switching the clock
+       domain: series 2 needs S0PRSEN/S1PRSEN + PRS->CONSUMER_PCNTx. This must
+       happen while the LF domain still runs on EM23GRPACLK, otherwise the
+       SWPULSE sync pulses below never reach S0IN and SYNCBUSY never clears
+       (guard expires, next PCNT write stalls the bus). */
+    PCNT0->CFG = cfg->cfg;
+    if (cfg->s0prs < 12U) {
+      PCNT0->CFG |= PCNT_CFG_S0PRSEN;     /* S0IN taken from PRS, not the pin */
+      PRS->CONSUMER_PCNT0_S0IN = cfg->s0prs;
+    }
+    if (cfg->s1prs < 12U) {
+      PCNT0->CFG |= PCNT_CFG_S1PRSEN;
+      PRS->CONSUMER_PCNT0_S1IN = cfg->s1prs;
+    }
+    pcnt_sync_wait(12U);   /* CFG write syncs on EM23GRPACLK */
+    /* The CMU glitch-free mux needs edges on the NEW clock around the switch:
+       if S0 is idle when CLKSEL is set to PCNTS0, the switch never completes
+       and the PCNT LF domain stays dead (SYNCBUSY stuck — verified on
+       BRD2600A). Feed a few wide S0 edges (SWLEVEL toggles) before and after
+       the switch. */
+    if (cfg->s0prs < 12U) {
+      uint32_t mask = 1U << cfg->s0prs;
+      uint32_t original_level = PRS->ASYNC_SWLEVEL & mask;
+      for (int i = 0; i < 8; i++) {
+        PRS->ASYNC_SWLEVEL_SET = mask;
+        for (volatile uint32_t d = 0U; d < 20000U; d++) {}
+        PRS->ASYNC_SWLEVEL_CLR = mask;
+        for (volatile uint32_t d = 0U; d < 20000U; d++) {}
+      }
+      if (original_level != 0U) {
+        PRS->ASYNC_SWLEVEL_SET = mask;
+      }
+    }
     CMU->PCNT0CLKCTRL = CMU_PCNT0CLKCTRL_CLKSEL_PCNTS0;
-    /* now the LF domain is clocked from S0: pump pulses to let it sync */
+    /* now the LF domain is clocked from S0: pump edges to let it sync */
     pcnt_sync_wait(cfg->s0prs);
   }
-  PCNT0->CFG = cfg->cfg;
-  /* Route PRS async channels into S0IN/S1IN when requested (series 2 needs
-     S0PRSEN/S1PRSEN + INPUT.S0PRSSEL in addition to PRS->CONSUMER_PCNTx). */
-  if (cfg->s0prs < 12U) {
-    CMU->CLKEN0_SET = CMU_CLKEN0_PRS;   /* for PRS->CONSUMER_PCNT0_S0IN */
-    PCNT0->CFG |= PCNT_CFG_S0PRSEN;     /* S0IN taken from PRS, not the pin */
-    PRS->CONSUMER_PCNT0_S0IN = cfg->s0prs;
-  }
-  if (cfg->s1prs < 12U) {
-    PCNT0->CFG |= PCNT_CFG_S1PRSEN;
-    PRS->CONSUMER_PCNT0_S1IN = cfg->s1prs;
+  else {
+    PCNT0->CFG = cfg->cfg;
   }
   PCNT0->CTRL = cfg->ctrl;
   PCNT0->TOP = cfg->top;

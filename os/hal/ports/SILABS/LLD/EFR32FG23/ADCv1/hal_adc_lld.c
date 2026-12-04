@@ -114,11 +114,12 @@ msg_t adc_lld_start(ADCDriver *adcp) {
     IADC0->IF_CLR = _IADC_IF_MASK;
     IADC0->IEN_CLR = _IADC_IEN_MASK;
 
-    /* Allocate DMA stream for scan FIFO. */
+    /* Allocate DMA stream for scan FIFO. I-class: adc_lld_start runs
+       under adcStart()'s osalSysLock(). */
 #if defined(EFR32_DMA_REQUIRED)
     if (adcp->dma == NULL) {
       adcp->dma = dmaStreamAllocI(EFR32_ADC_IADC0_DMA_STREAM,
-                                 EFR32_ADC_IADC0_DMA_PRIORITY, NULL, NULL);
+                                  EFR32_ADC_IADC0_DMA_PRIORITY, NULL, NULL);
     }
 #endif
 
@@ -137,7 +138,7 @@ void adc_lld_stop(ADCDriver *adcp) {
     nvicDisableVector(EFR32_IADC_NUMBER);
 
     if (adcp->dma != NULL) {
-      dmaStreamFreeI(adcp->dma);
+      dmaStreamFreeI(adcp->dma);   /* under adcStop()'s lock */
       adcp->dma = NULL;
     }
 
@@ -151,14 +152,20 @@ void adc_lld_start_conversion(ADCDriver *adcp) {
 #if EFR32_ADC_USE_IADC0
   const ADCConversionGroup *grpp = adcp->grpp;
 
+  osalDbgCheck((grpp->refsel == 0U || grpp->refsel == 1U ||
+                grpp->refsel == 3U || grpp->refsel == 4U) &&
+               grpp->osrhs <= _IADC_CFG_OSRHS_HISPD64);
+  IADC0->EN_CLR = IADC_EN_EN;
+  while ((IADC0->EN & IADC_EN_DISABLING) != 0U) {}
+  IADC0->CFG[0].CFG = IADC_CFG_ADCMODE_NORMAL |
+                      ((uint32_t)grpp->refsel << _IADC_CFG_REFSEL_SHIFT) |
+                      ((uint32_t)grpp->osrhs << _IADC_CFG_OSRHS_SHIFT);
+  IADC0->EN_SET = IADC_EN_EN;
+
   /* Configure single conversion input from group. */
   IADC0->SINGLE = ((uint32_t)grpp->portneg << _IADC_SINGLE_PORTNEG_SHIFT)
                 | ((uint32_t)grpp->portpos << _IADC_SINGLE_PORTPOS_SHIFT)
                 | ((uint32_t)grpp->pin    << _IADC_SINGLE_PINPOS_SHIFT);
-
-  /* Note: on xG23 CFG is only writable while EN=0, so the reference is
-     fixed at adc_lld_start() time; grpp->refsel is informational. */
-  (void)grpp->refsel;
 
   /* Trigger single conversion. */
   IADC0->IF_CLR = IADC_IF_SINGLEFIFODVL;

@@ -21,6 +21,8 @@
  * @details LESENSE autonomously scans up to 16 sensor channels in EM2.
  *          Ideal for inductive sensing (e.g. water meter rotating disc with
  *          metal element over an LC coil), capacitive buttons, etc.
+ * @note    The ACMP and VDAC resources configured here are not arbitrated
+ *          with the COMP or DAC drivers; they must not be used concurrently.
  *
  * @addtogroup LESENSE
  * @{
@@ -106,10 +108,17 @@ typedef enum {
  * @brief   LESENSE channel configuration.
  */
 typedef struct {
-  uint8_t   pin;          /**< GPIO pin for this channel (0-15 maps to ch0-15). */
-  uint32_t  interact;     /**< CHx_INTERACT value (threshold, exmode, altex...). */
+  uint8_t   port;         /**< GPIO port index of the sense pad (0=A, 1=B, ...);
+                               used for the ACMP POSSEL port base (EXTPx) when
+                               PERCTRL.ACMPxMODE is MUX/MUXTHRES. */
+  uint8_t   pin;          /**< GPIO pad number of the sense pin (0-15); goes to
+                               CHx_INTERACT.OFFSET (pin within the port). */
+  uint32_t  timing;       /**< CHx_TIMING value (EXTIME/SAMPLEDLY/MEASUREDLY),
+                               0 = reset default. */
+  uint32_t  interact;     /**< CHx_INTERACT value (threshold, exmode, altex...);
+                               OFFSET is OR-ed in from pin. */
   uint32_t  evalcfg;      /**< CHx_EVALCFG value (mode, etc.). */
-  uint32_t  evalthres;   /**< CHx_EVALTHRES value. */
+  uint32_t  evalthres;    /**< CHx_EVALTHRES value. */
 } LESENSEChannelConfig;
 
 /**
@@ -134,12 +143,20 @@ typedef struct {
   uint8_t   num_channels; /**< Number of active channels (1-16). */
   LESENSEChannelConfig channels[EFR32_LESENSE_MAX_CHANNELS];
   /**
-   * @brief   Callback invoked on scan complete (channel hit or buffer full).
+   * @brief   VDAC0 CH0 ABUS route for DACOUT excitation (LC sensors).
+   * @details When any used channel has EXMODE=DACOUT, the LLD clocks VDAC0,
+   *          sets CH0 trigger mode = LESENSE and routes CH0 main output to
+   *          this port/pin (VDAC0->OUTCTRL ABUSPORTSELCH0/ABUSPINSELCH0 +
+   *          MAINOUTENCH0). 0xFF/0xFF disables the VDAC setup.
+   */
+  uint8_t   dac_port;
+  uint8_t   dac_pin;
+  /**
+   * @brief   Callback invoked on scan complete.
    * @param[in] result  SCANRES register value (bitmask of hit channels).
-   * @note    If NULL, no interrupt is enabled at all: the driver runs fully
-   *          autonomously in EM2 and per-scan detection is meant to be
-   *          consumed via the decoder PRS outputs (arcs[]/decctrl), e.g.
-   *          DECOUT0 -> PRS -> PCNT. This avoids one CPU wakeup per scan.
+   * @note    If all callbacks are NULL, no interrupt is enabled: per-scan
+   *          detection can be consumed via decoder PRS outputs, e.g.
+   *          DECOUT0 -> PRS -> PCNT.
    */
   void (*callback)(uint32_t scanres, void *arg);
   void     *callback_arg;
@@ -148,18 +165,21 @@ typedef struct {
    *          (CHx_INTERACT.SETIF, e.g. POSEDGE = once per hit edge).
    * @param[in] hits    bitmask of hit channels (IF & 0xFFFF).
    * @note    Independent of callback: with callback == NULL and this set,
-   *          only the channel-hit IEN bits are enabled (no per-scan
+   *          channel-hit IEN bits are enabled (no per-scan
    *          SCANDONE IRQ). Use lesense_lld_set_hit_irq() to mask/unmask
    *          at runtime (e.g. self-mask on the first hit of a burst).
    */
   void (*hit_callback)(uint32_t hits, void *arg);
   void     *hit_callback_arg;
+  /** Callback invoked from ISR when a decoder arc with SETIF transitions. */
+  void (*decoder_callback)(void *arg);
+  void     *decoder_callback_arg;
 } LESENSEConfig;
 
 typedef struct {
   lesense_state_t  state;
   const LESENSEConfig *config;
-  uint32_t         scanres;  /**< Last scan result. */
+  volatile uint32_t scanres; /**< Last scan result, updated from the ISR. */
   const void      *dma;      /**< DMA stream for result FIFO (NULL if none). */
 } LESENSEDriver;
 
@@ -182,6 +202,7 @@ extern "C" {
   uint32_t lesense_lld_get_scanres(LESENSEDriver *lp);
   void lesense_lld_set_scan_hz(LESENSEDriver *lp, float hz);
   void lesense_lld_set_hit_irq(LESENSEDriver *lp, bool enable);
+  void lesense_lld_set_decoder_irq(LESENSEDriver *lp, bool enable);
   void lesense_lld_start_fifo_dma(LESENSEDriver *lp, uint32_t *buf, size_t n);
   void lesense_lld_stop_fifo_dma(LESENSEDriver *lp);
   void lesense_lld_serve_interrupt(LESENSEDriver *lp);

@@ -17,6 +17,8 @@
 /**
  * @file    hal_dac_lld.h
  * @brief   EFR32 DAC subsystem low level driver header.
+ * @note    DMA conversion groups do not yet implement the ChibiOS circular
+ *          conversion and callback contract. Use direct channel writes only.
  *
  * @addtogroup DAC
  * @{
@@ -128,21 +130,24 @@ typedef enum {
  */
 #define dac_lld_driver_fields                                               \
   /* Dummy field, it is not needed.*/                                       \
-  uint32_t                  dummy
+  uint32_t                  dummy;
+
 
 /**
  * @brief   Low level fields of the DAC configuration structure.
  */
 #define dac_lld_config_fields                                               \
   /* Dummy configuration, it is not needed.*/                               \
-  uint32_t                  dummy
+  uint32_t                  dummy;
+
 
 /**
  * @brief   Low level fields of the DAC group configuration structure.
  */
 #define dac_lld_conversion_group_fields                                     \
   /* Dummy configuration, it is not needed.*/                               \
-  uint32_t                  dummy
+  uint32_t                  dummy;
+
 
 /*===========================================================================*/
 /* External declarations.                                                    */

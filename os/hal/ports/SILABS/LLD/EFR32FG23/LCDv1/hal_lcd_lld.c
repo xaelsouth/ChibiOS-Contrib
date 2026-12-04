@@ -79,6 +79,15 @@ static void lcd_lld_write_segd_regs(LCDDriver *lcdp) {
   LCD->SEGD1 = lcdp->segd_shadow[1];
   LCD->SEGD2 = lcdp->segd_shadow[2];
   LCD->SEGD3 = lcdp->segd_shadow[3];
+  /* Push the shadow into the display pipeline: with UPDATECTRL.AUTOLOAD
+     MANUAL the panel only loads SEGD on an explicit LOAD command — without
+     this, updates after the first one never reach the glass. */
+  LCD->CMD = LCD_CMD_LOAD;
+  /* Bounded wait for the load sync to finish. */
+  {
+    volatile uint32_t sp = 100000UL;
+    while (((LCD->STATUS & LCD_STATUS_LOADBUSY) != 0U) && (--sp != 0U)) {}
+  }
 }
 
 /*===========================================================================*/
@@ -100,18 +109,50 @@ void lcd_lld_start(LCDDriver *lcdp, const LCDConfig *cfg) {
   if (lcdp->state != LCD_READY) {
     CMU->CLKEN1_SET = CMU_CLKEN1_LCD;
 
-    /* LCD clock: LFRCO selected by default in LCDCLKCTRL, but the LFRCO
-       itself must be enabled or the display gets no clock (blank screen). */
+    /* LCD clock: prefer LFXO (usually enabled for EM23GRPACLK); fall back to
+       LFRCO/ULFRCO only if those are enabled in mcuconf — selecting a clock
+       whose oscillator is off leaves the LCD LF domain dead (EN.DISABLING
+       never clears) and the display blank.
+       IMPORTANT: the LFXO must be READY before it is selected here. A 32 kHz
+       crystal can take longer to start than the bounded wait in hal_lld, and
+       selecting a not-yet-ready LFXO latches a dead LCDCLK (the mux does not
+       recover when the oscillator later becomes ready) — the panel stays
+       blank even though LFXO->STATUS reports RDY. So wait for RDY here (the
+       CPU is on HFXO by now, so this is fast), and fall back to ULFRCO (always
+       on) if the LFXO never comes up. */
+#if EFR32_LFXO_ENABLED
+    CMU->CLKEN0_SET = CMU_CLKEN0_LFXO;
+    {
+      volatile uint32_t spin = 200000000UL;
+      while (((LFXO->STATUS & (_LFXO_STATUS_RDY_MASK | _LFXO_STATUS_ENS_MASK)) !=
+              (LFXO_STATUS_RDY | LFXO_STATUS_ENS)) && (--spin != 0U)) {
+      }
+      if ((LFXO->STATUS & LFXO_STATUS_RDY) != 0U) {
+        CMU->LCDCLKCTRL = CMU_LCDCLKCTRL_CLKSEL_LFXO;
+      } else {
+        CMU->LCDCLKCTRL = CMU_LCDCLKCTRL_CLKSEL_ULFRCO;
+      }
+    }
+#elif EFR32_LFRCO_ENABLED
     CMU->CLKEN0_SET = CMU_CLKEN0_LFRCO;
     CMU->LCDCLKCTRL = CMU_LCDCLKCTRL_CLKSEL_LFRCO;
+#else
+    CMU->CLKEN0_SET = CMU_CLKEN0_ULFRCO;
+    CMU->LCDCLKCTRL = CMU_LCDCLKCTRL_CLKSEL_ULFRCO;
+#endif
 
     /* Allocate segment/common outputs (fixed pin mapping on xG23). */
     GPIO->LCDSEG = cfg->seg_enable & _GPIO_LCDSEG_MASK;
     GPIO->LCDCOM = cfg->com_enable & _GPIO_LCDCOM_MASK;
 
     LCD->EN_CLR = LCD_EN_EN;
-    /* Wait until the disable has propagated (WSTATIC fields need EN=0). */
-    while ((LCD->EN & LCD_EN_DISABLING) != 0U) {}
+    /* Wait until the disable has propagated (WSTATIC fields need EN=0).
+       Bounded: if the LCD clock is dead this bit never clears, and an
+       unbounded spin here would hang the caller forever. */
+    {
+      volatile uint32_t sp = 4000000UL;
+      while (((LCD->EN & LCD_EN_DISABLING) != 0U) && (--sp != 0U)) {}
+    }
 
     /* LCDCLK prescaler (CTRL PRESCALE). */
     LCD->CTRL = (LCD->CTRL & ~_LCD_CTRL_PRESCALE_MASK)
@@ -163,7 +204,7 @@ void lcd_lld_start(LCDDriver *lcdp, const LCDConfig *cfg) {
     /* Allocate DMA stream for SEGD updates. */
 #if defined(EFR32_DMA_REQUIRED)
     if (EFR32_LCD_DMA_STREAM >= 0 && lcdp->dma == NULL) {
-      lcdp->dma = dmaStreamAllocI(EFR32_LCD_DMA_STREAM,
+      lcdp->dma = dmaStreamAlloc(EFR32_LCD_DMA_STREAM,
                                   EFR32_LCD_DMA_IRQ_PRIORITY, NULL, NULL);
     }
 #endif
@@ -178,7 +219,7 @@ void lcd_lld_stop(LCDDriver *lcdp) {
   if (lcdp->state == LCD_READY) {
 #if defined(EFR32_DMA_REQUIRED)
     if (lcdp->dma != NULL) {
-      dmaStreamFreeI(lcdp->dma);
+      dmaStreamFree(lcdp->dma);
       lcdp->dma = NULL;
     }
 #endif
@@ -201,10 +242,12 @@ void lcd_lld_stop(LCDDriver *lcdp) {
 }
 
 void lcd_lld_clear(LCDDriver *lcdp) {
+  /* Shadow only — per the hal_lcd.h contract lcdClear() does not write HW;
+     a direct SEGD write here, immediately followed by the update write,
+     leaves the panel blank on FG23. */
   for (int i = 0; i < EFR32_LCD_NUM_SEGD; i++) {
     lcdp->segd_shadow[i] = 0U;
   }
-  lcd_lld_write_segd_regs(lcdp);
 }
 
 void lcd_lld_update(LCDDriver *lcdp) {
@@ -214,22 +257,11 @@ void lcd_lld_update(LCDDriver *lcdp) {
 #if defined(EFR32_DMA_REQUIRED) || defined(__DOXYGEN__)
 /**
  * @brief   Update segment data via DMA.
- * @details Streams the 4 SEGD shadow words from memory to the LCD SEGD
- *          registers using the LCD DMA request. Falls back to CPU writes
- *          if no DMA stream is allocated.
+ * @details Uses CPU writes until DMA to the individual SEGD registers is
+ *          supported.
  */
 void lcd_lld_update_dma(LCDDriver *lcdp) {
-  const efr32_dma_stream_t *st = lcdp->dma;
-  if (st != NULL) {
-    dmaStreamSetRequestSource(st, LDMAXBAR_CH_REQSEL_SOURCESEL_LCD >> 16,
-                              LDMAXBAR_CH_REQSEL_SIGSEL_LCD & 0xFU);
-    dmaStartMemToPeriph(st, lcdp->segd_shadow, &LCD->SEGD0,
-                        EFR32_LCD_NUM_SEGD, EFR32_DMA_CH_CTRL_SIZE_WORD);
-    dmaWaitCompletion(st);
-    dmaStreamDisable(st);
-  } else {
-    lcd_lld_update(lcdp);
-  }
+  lcd_lld_update(lcdp);
 }
 #endif
 

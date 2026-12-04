@@ -43,6 +43,14 @@
 
 LESENSEDriver LESENSED1;
 
+static void lesense_wait_sync(void) {
+  uint32_t spin = 4000000U;
+  while ((LESENSE->SYNCBUSY & _LESENSE_SYNCBUSY_MASK) != 0U && --spin != 0U) {}
+  if (spin == 0U) {
+    osalSysHalt("LESENSE sync timeout");
+  }
+}
+
 /*===========================================================================*/
 /* Driver interrupt handler.                                                 */
 /*===========================================================================*/
@@ -56,6 +64,29 @@ OSAL_IRQ_HANDLER(EFR32_LESENSE_HANDLER) {
 /*===========================================================================*/
 /* Driver exported functions.                                                */
 /*===========================================================================*/
+
+/* On xG23 a GPIO pad only connects to the analog bus (ABUS/BBUS/CDBUS)
+   when the corresponding *BUSALLOC field allocates the pad's bus line to
+   the peripheral (xG23 RM 24.6.22-24.6.24). Without this, ACMP inputs and
+   VDAC outputs stay tristated and LESENSE never sees a signal.
+   periph codes: 1=ADC0, 2=ACMP0, 3=ACMP1, 4=VDAC0CH0, 5=VDAC0CH1. */
+static void lesense_alloc_abus(uint32_t port, uint32_t pin, uint32_t periph) {
+  volatile uint32_t *reg;
+  uint32_t shift;
+  if (port == 0U) {
+    reg = &GPIO->ABUSALLOC;
+  } else if (port == 1U) {
+    reg = &GPIO->BBUSALLOC;
+  } else {
+    reg = &GPIO->CDBUSALLOC;
+  }
+  if ((pin & 1U) == 0U) {
+    shift = (pin < 8U ? 0U : 8U);            /* xEVEN0 / xEVEN1 */
+  } else {
+    shift = (pin < 8U ? 16U : 24U);           /* xODD0 / xODD1 */
+  }
+  *reg = (*reg & ~(0xFUL << shift)) | ((periph & 0xFUL) << shift);
+}
 
 void lesense_lld_init(void) {
   LESENSED1.state = LESENSE_STOP;
@@ -101,33 +132,105 @@ void lesense_lld_start(LESENSEDriver *lp, const LESENSEConfig *cfg) {
     }
   }
 
-  /* Configure each channel. */
+  /* Allocate each used channel pin to its ACMP on the analog bus (see
+     lesense_alloc_abus above). */
+  /* Configure each channel. channels[] is indexed by channel number; an
+     entry with port == 0xFF is unused (config not written, CHEN bit not
+     set). */
+  int8_t acmp0port = -1, acmp1port = -1;
   for (uint32_t i = 0; i < cfg->num_channels && i < EFR32_LESENSE_MAX_CHANNELS; i++) {
-    LESENSE->CH[i].INTERACT  = cfg->channels[i].interact;
+    if (cfg->channels[i].port == 0xFFU) {
+      continue;
+    }
+    lesense_alloc_abus(cfg->channels[i].port, cfg->channels[i].pin,
+                       (i < 8U) ? 2U /* ACMP0 */ : 3U /* ACMP1 */);
+    LESENSE->CH[i].TIMING    = cfg->channels[i].timing;
+    /* OFFSET = pad number within the port; the ACMP positive mux is driven
+       by LESENSE from POSSEL port base + this offset (xG23 RM 29.3.1). */
+    LESENSE->CH[i].INTERACT  = cfg->channels[i].interact |
+                               (((uint32_t)cfg->channels[i].pin & 0xFU) <<
+                                _LESENSE_CH_INTERACT_OFFSET_SHIFT);
     LESENSE->CH[i].EVALCFG   = cfg->channels[i].evalcfg;
     LESENSE->CH[i].EVALTHRES = cfg->channels[i].evalthres;
     chen |= (1UL << i);
+    if (i < 8U) {
+      acmp0port = (int8_t)cfg->channels[i].port;
+    } else {
+      acmp1port = (int8_t)cfg->channels[i].port;
+    }
   }
   LESENSE->CHEN = chen;
+
+  /* ACMP setup for LESENSE: channels 0-7 are measured by ACMP0, 8-15 by
+     ACMP1. With ACMPxMODE = MUX/MUXTHRES in PERCTRL, LESENSE drives the
+     positive mux and (MUXTHRES) the VREFDIV level; the ACMP itself must be
+     clocked, enabled and pointed at the right port base (EXTPx) with the
+     negative input on the VREFDIV divider. */
+  if ((cfg->perctrl & _LESENSE_PERCTRL_ACMP0MODE_MASK) != 0U && acmp0port >= 0) {
+    CMU->CLKEN1_SET = CMU_CLKEN1_ACMP0;
+    ACMP0->EN_SET = ACMP_EN_EN;
+    ACMP0->INPUTCTRL = (0x50UL + (uint32_t)acmp0port) |  /* EXTPx */
+                       ACMP_INPUTCTRL_NEGSEL_VREFDIVAVDD;
+  }
+  if ((cfg->perctrl & _LESENSE_PERCTRL_ACMP1MODE_MASK) != 0U && acmp1port >= 0) {
+    CMU->CLKEN1_SET = CMU_CLKEN1_ACMP1;
+    ACMP1->EN_SET = ACMP_EN_EN;
+    ACMP1->INPUTCTRL = (0x50UL + (uint32_t)acmp1port) |
+                       ACMP_INPUTCTRL_NEGSEL_VREFDIVAVDD;
+  }
+
+  /* VDAC0 setup for DACOUT (LC) excitation: when any used channel has
+     EXMODE=DACOUT, LESENSE triggers VDAC0 CH0 conversions (PERCTRL
+     DACCONVTRIG) and switches the DAC output onto the channel's excite pin.
+     The DAC output itself must be routed to a GPIO over ABUS: route CH0
+     main output to cfg->dac_port/dac_pin (xG23 RM 29.3.1 VDAC interface,
+     e.g. BRD2600A LC sensor: PB0 = VDAC0.CH0_MAIN_OUT). */
+  bool need_dac = (cfg->dac_port != 0xFFU);
+  if (need_dac) {
+    bool any_dacout = false;
+    for (uint32_t i = 0; i < cfg->num_channels && i < EFR32_LESENSE_MAX_CHANNELS; i++) {
+      if (cfg->channels[i].port != 0xFFU &&
+          ((cfg->channels[i].interact & _LESENSE_CH_INTERACT_EXMODE_MASK) ==
+           LESENSE_CH_INTERACT_EXMODE_DACOUT)) {
+        any_dacout = true;
+        break;
+      }
+    }
+    need_dac = any_dacout;
+  }
+  if (need_dac) {
+    CMU->CLKEN1_SET = CMU_CLKEN1_VDAC0;
+    /* VDAC0 needs a running clock source (reset default is DISABLED, which
+       bus-faults register writes) — use HFRCOEM23, always available. */
+    CMU->VDAC0CLKCTRL = (CMU->VDAC0CLKCTRL & ~_CMU_VDAC0CLKCTRL_CLKSEL_MASK) |
+                        CMU_VDAC0CLKCTRL_CLKSEL_HFRCOEM23;
+    VDAC0_S->CH0CFG = VDAC_CH0CFG_CONVMODE_CONTINUOUS |
+                      VDAC_CH0CFG_TRIGMODE_LESENSE |
+                      VDAC_CH0CFG_POWERMODE_HIGHPOWER;
+    /* emlib order: EN first, OUTCTRL after (OUTCTRL faults while EN=0). */
+    VDAC0_S->EN_SET = VDAC_EN_EN;
+    VDAC0_S->OUTCTRL = VDAC_OUTCTRL_MAINOUTENCH0 |
+                       ((uint32_t)cfg->dac_port << _VDAC_OUTCTRL_ABUSPORTSELCH0_SHIFT) |
+                       ((uint32_t)cfg->dac_pin  << _VDAC_OUTCTRL_ABUSPINSELCH0_SHIFT);
+    VDAC0_S->CMD_SET = VDAC_CMD_CH0EN;   /* enable channel 0 (LESENSE-triggered) */
+    /* Allocate the DAC output pin on the analog bus (VDAC0 CH0). */
+    lesense_alloc_abus(cfg->dac_port, cfg->dac_pin, 4U /* VDAC0CH0 */);
+  }
 
   /* Clear result buffer and flags. */
   LESENSE->CMD_SET = LESENSE_CMD_CLEARBUF;
   LESENSE->IF_CLR = _LESENSE_IF_MASK;
+  LESENSE->IEN_CLR = _LESENSE_IEN_MASK;
 
-  /* Interrupt policy:
-     - callback set      -> per-scan IRQs (channel hits + SCANDONE + RESWL).
-     - only hit_callback -> channel-hit IRQs only (no per-scan SCANDONE),
-       e.g. SETIF=POSEDGE gives one IRQ per hit edge: a cheap "first pulse"
-       wakeup while the counting itself runs autonomously via DECOUT0/PRS.
-     - both NULL         -> fully autonomous, no IRQ at all. */
+  /* Enable only interrupts for which a callback is installed. */
   if (cfg->callback != NULL) {
-    LESENSE->IEN_SET = chen | LESENSE_IEN_SCANDONE | LESENSE_IEN_RESWL;
+    LESENSE->IEN_SET = LESENSE_IEN_SCANDONE;
   }
-  else if (cfg->hit_callback != NULL) {
+  if (cfg->hit_callback != NULL) {
     LESENSE->IEN_SET = chen;
   }
-  else {
-    LESENSE->IEN_CLR = _LESENSE_IEN_MASK;
+  if (cfg->decoder_callback != NULL) {
+    LESENSE->IEN_SET = LESENSE_IEN_DEC;
   }
 
   /* Enable LESENSE last, after all configuration. */
@@ -135,20 +238,21 @@ void lesense_lld_start(LESENSEDriver *lp, const LESENSEConfig *cfg) {
 
   /* Wait for LF-domain synchronization of EN before any CMD write —
      writing CMD while SYNCBUSY is set bus-faults. */
-  {
-    volatile uint32_t sp = 1000000UL;
-    while (((LESENSE->SYNCBUSY & _LESENSE_SYNCBUSY_MASK) != 0U) && (--sp != 0U)) {}
-  }
+  lesense_wait_sync();
 
-  if (cfg->callback != NULL || cfg->hit_callback != NULL) {
+  if (cfg->callback != NULL || cfg->hit_callback != NULL ||
+      cfg->decoder_callback != NULL) {
     nvicEnableVector(EFR32_LESENSE_NUMBER, EFR32_LESENSE_IRQ_PRIORITY);
   }
 
   /* Allocate DMA stream for result FIFO if configured. */
 #if defined(EFR32_DMA_REQUIRED)
   if (EFR32_LESENSE_DMA_STREAM >= 0 && lp->dma == NULL) {
-    lp->dma = dmaStreamAllocI(EFR32_LESENSE_DMA_STREAM,
+    lp->dma = dmaStreamAlloc(EFR32_LESENSE_DMA_STREAM,
                              EFR32_LESENSE_DMA_IRQ_PRIORITY, NULL, NULL);
+    if (lp->dma == NULL) {
+      osalSysHalt("LESENSE DMA unavailable");
+    }
   }
 #endif
 
@@ -159,7 +263,9 @@ void lesense_lld_stop(LESENSEDriver *lp) {
   nvicDisableVector(EFR32_LESENSE_NUMBER);
 #if defined(EFR32_DMA_REQUIRED)
   if (lp->dma != NULL) {
-    dmaStreamFreeI(lp->dma);
+    const efr32_dma_stream_t *st = lp->dma;
+    dmaStreamDisable(st);
+    dmaStreamFree(st);
     lp->dma = NULL;
   }
 #endif
@@ -168,9 +274,11 @@ void lesense_lld_stop(LESENSEDriver *lp) {
      lesense_lld_stop_scan() already); wait for register synchronization
      before touching the bus clock, otherwise the writes can bus-fault. */
   LESENSE->EN_CLR = LESENSE_EN_EN;
-  {
-    volatile uint32_t sp = 1000000UL;
-    while (((LESENSE->SYNCBUSY & _LESENSE_SYNCBUSY_MASK) != 0U) && (--sp != 0U)) {}
+  lesense_wait_sync();
+  uint32_t spin = 4000000U;
+  while ((LESENSE->EN & LESENSE_EN_DISABLING) != 0U && --spin != 0U) {}
+  if (spin == 0U) {
+    osalSysHalt("LESENSE disable timeout");
   }
   /* Note: no CMD STOP here — writing CMD while SYNCBUSY is set bus-faults;
      EN_CLR already stops the scan engine. */
@@ -180,18 +288,16 @@ void lesense_lld_stop(LESENSEDriver *lp) {
 }
 
 void lesense_lld_start_scan(LESENSEDriver *lp) {
-  (void)lp;
   /* CMD writes bus-fault while SYNCBUSY is set — wait first. */
-  volatile uint32_t sp = 1000000UL;
-  while (((LESENSE->SYNCBUSY & _LESENSE_SYNCBUSY_MASK) != 0U) && (--sp != 0U)) {}
+  lesense_wait_sync();
   LESENSE->CMD_SET = LESENSE_CMD_START;
+  lp->state = LESENSE_SCANNING;
 }
 
 void lesense_lld_stop_scan(LESENSEDriver *lp) {
-  (void)lp;
-  volatile uint32_t sp = 1000000UL;
-  while (((LESENSE->SYNCBUSY & _LESENSE_SYNCBUSY_MASK) != 0U) && (--sp != 0U)) {}
+  lesense_wait_sync();
   LESENSE->CMD_SET = LESENSE_CMD_STOP;
+  lp->state = LESENSE_READY;
 }
 
 uint32_t lesense_lld_get_scanres(LESENSEDriver *lp) {
@@ -208,15 +314,18 @@ uint32_t lesense_lld_get_scanres(LESENSEDriver *lp) {
  *          measurement time). The smallest achievable frequency >= @p hz is
  *          selected (never undersample); above the grid maximum the maximum
  *          is used. LFPRESC/STARTDLY are channel-timing fields and are NOT
- *          touched here. SYNCBUSY is waited out (bounded) first — writing
- *          while busy bus-faults on xG23.
+ *          touched here. Reconfiguration briefly stops scanning because
+ *          TIMCTRL is writable only while LESENSE is disabled.
  *
  * @param[in] lp    pointer to LESENSEDriver
  * @param[in] hz    requested scan frequency in Hz
  */
 void lesense_lld_set_scan_hz(LESENSEDriver *lp, float hz) {
-  (void)lp;
-
+  osalDbgAssert(lp->state == LESENSE_READY || lp->state == LESENSE_SCANNING,
+                "LESENSE not ready");
+  if (!(hz > 0.0f)) {
+    osalSysHalt("invalid LESENSE frequency");
+  }
   /* Grid search over PCPRESC (0..7 -> div 1..128) and PCTOP (0..255):
      pick the smallest f >= hz. */
   uint32_t best_pr = 0U, best_top = 0U;
@@ -227,10 +336,7 @@ void lesense_lld_set_scan_hz(LESENSEDriver *lp, float hz) {
     if (ftop < 1.0f) {
       continue;   /* hz above this prescaler's max -> handled by pr=0 */
     }
-    uint32_t top = (uint32_t)(ftop + 0.5f) - 1U;
-    if (top > 255U) {
-      top = 255U;
-    }
+    uint32_t top = (ftop >= 256.0f) ? 255U : (uint32_t)ftop - 1U;
     float f = (float)EFR32_EM23GRPACLK / ((float)(top + 1U) * div);
     if (f >= hz && (best_f == 0.0f || f < best_f)) {
       best_f = f; best_pr = pr; best_top = top;
@@ -240,14 +346,27 @@ void lesense_lld_set_scan_hz(LESENSEDriver *lp, float hz) {
     best_pr = 0U; best_top = 0U;
   }
 
-  volatile uint32_t sp = 4000000UL;
-  while (((LESENSE->SYNCBUSY & _LESENSE_SYNCBUSY_MASK) != 0U) && (--sp != 0U)) {}
-
+  bool scanning = lp->state == LESENSE_SCANNING;
+  if (scanning) {
+    lesense_lld_stop_scan(lp);
+  }
+  lesense_wait_sync();
+  LESENSE->EN_CLR = LESENSE_EN_EN;
+  uint32_t spin = 4000000U;
+  while ((LESENSE->EN & LESENSE_EN_DISABLING) != 0U && --spin != 0U) {}
+  if (spin == 0U) {
+    osalSysHalt("LESENSE disable timeout");
+  }
   uint32_t timctrl = LESENSE->TIMCTRL;
   timctrl &= ~(_LESENSE_TIMCTRL_PCPRESC_MASK | _LESENSE_TIMCTRL_PCTOP_MASK);
   timctrl |= (best_pr << _LESENSE_TIMCTRL_PCPRESC_SHIFT) & _LESENSE_TIMCTRL_PCPRESC_MASK;
   timctrl |= (best_top << _LESENSE_TIMCTRL_PCTOP_SHIFT) & _LESENSE_TIMCTRL_PCTOP_MASK;
   LESENSE->TIMCTRL = timctrl;
+  LESENSE->EN_SET = LESENSE_EN_EN;
+  lesense_wait_sync();
+  if (scanning) {
+    lesense_lld_start_scan(lp);
+  }
 }
 
 #if defined(EFR32_DMA_REQUIRED) || defined(__DOXYGEN__)
@@ -263,7 +382,9 @@ void lesense_lld_set_scan_hz(LESENSEDriver *lp, float hz) {
  */
 void lesense_lld_start_fifo_dma(LESENSEDriver *lp, uint32_t *buf, size_t n) {
   const efr32_dma_stream_t *st = lp->dma;
-  if (st == NULL || n == 0U) return;
+  if (st == NULL || buf == NULL || n == 0U || n > 2048U) {
+    osalSysHalt("invalid LESENSE DMA request");
+  }
 
   dmaStreamSetRequestSource(st, LDMAXBAR_CH_REQSEL_SOURCESEL_LESENSE >> 16,
                             LDMAXBAR_CH_REQSEL_SIGSEL_LESENSEFIFO & 0xFU);
@@ -284,7 +405,7 @@ void lesense_lld_stop_fifo_dma(LESENSEDriver *lp) {
 #endif /* EFR32_DMA_REQUIRED */
 
 void lesense_lld_serve_interrupt(LESENSEDriver *lp) {
-  uint32_t isr = LESENSE->IF;
+  uint32_t isr = LESENSE->IF & LESENSE->IEN;
   LESENSE->IF_CLR = isr;
 
   if (isr & LESENSE_IF_SCANDONE) {
@@ -303,13 +424,29 @@ void lesense_lld_serve_interrupt(LESENSEDriver *lp) {
       lp->config->hit_callback(isr & 0xFFFFU, lp->config->hit_callback_arg);
     }
   }
+  if ((isr & LESENSE_IF_DEC) != 0U && lp->config &&
+      lp->config->decoder_callback) {
+    lp->config->decoder_callback(lp->config->decoder_callback_arg);
+  }
+}
+
+void lesense_lld_set_decoder_irq(LESENSEDriver *lp, bool enable) {
+  (void)lp;
+  if (enable) {
+    LESENSE->IEN_SET = LESENSE_IEN_DEC;
+  }
+  else {
+    LESENSE->IEN_CLR = LESENSE_IEN_DEC;
+  }
 }
 
 void lesense_lld_set_hit_irq(LESENSEDriver *lp, bool enable) {
   uint32_t chen = 0U;
   if (lp->config != NULL) {
     for (uint32_t i = 0; i < lp->config->num_channels && i < EFR32_LESENSE_MAX_CHANNELS; i++) {
-      chen |= (1UL << i);
+      if (lp->config->channels[i].port != 0xFFU) {
+        chen |= (1UL << i);
+      }
     }
   }
   if (enable) {

@@ -71,27 +71,51 @@ static const I2CConfig i2c_cfg = {
   .scl_pin     = 8,
 };
 
+static uint8_t si7021_crc(const uint8_t *data, size_t size) {
+  uint8_t crc = 0U;
+  for (size_t i = 0; i < size; i++) {
+    crc ^= data[i];
+    for (unsigned bit = 0; bit < 8U; bit++) {
+      crc = (crc & 0x80U) != 0U ? (uint8_t)((crc << 1) ^ 0x31U)
+                                 : (uint8_t)(crc << 1);
+    }
+  }
+  return crc;
+}
+
 int main(void) {
   halInit();
   chSysInit();
 
   console_init();
-  PRINTF("\r\nI2C test: I2C0 bus scan (SCL=PA8 SDA=PA7)\r\n");
+  PRINTF("\r\nI2C test: Si7021 at 0x40 (SCL=PA8 SDA=PA7)\r\n");
 
+  palSetPad(GPIOA, 8);
+  palSetPad(GPIOA, 7);
   palSetPadMode(GPIOA, 8, PAL_MODE_OUTPUT_OPENDRAIN);  /* SCL */
   palSetPadMode(GPIOA, 7, PAL_MODE_OUTPUT_OPENDRAIN);  /* SDA */
   /* GPIO->I2CROUTE is programmed by the I2C LLD from i2c_cfg. */
   i2cStart(&I2CD1, &i2c_cfg);
 
-  int found = 0;
-  uint8_t dummy = 0;
-  for (uint8_t addr = 0; addr < 0x80; addr++) {
-    msg_t msg = i2cMasterTransmitTimeout(&I2CD1, addr, &dummy, 1, NULL, 0, TIME_MS2I(10));
-    if (msg == MSG_OK) {
-      PRINTF("  device at 0x%02X\r\n", addr);
-      found++;
-    }
-  }
-  PRINTF("scan done, %d device(s)\r\n", found);
+  const uint8_t read_user = 0xE7U;
+  const uint8_t measure_temp = 0xF3U;
+  uint8_t user_reg = 0U;
+  uint8_t sample[3] = {0U};
+  i2cAcquireBus(&I2CD1);
+  msg_t combined = i2cMasterTransmitTimeout(&I2CD1, 0x40, &read_user, 1U,
+                                            &user_reg, 1U, TIME_MS2I(200));
+  msg_t tx = i2cMasterTransmitTimeout(&I2CD1, 0x40, &measure_temp, 1U,
+                                       NULL, 0U, TIME_MS2I(200));
+  chThdSleepMilliseconds(50);
+  msg_t rx = tx == MSG_OK
+           ? i2cMasterReceiveTimeout(&I2CD1, 0x40, sample, sizeof(sample),
+                                     TIME_MS2I(200))
+           : MSG_RESET;
+  i2cReleaseBus(&I2CD1);
+  bool crc_ok = rx == MSG_OK && si7021_crc(sample, 2U) == sample[2];
+  PRINTF("combined=%d user=%02X tx=%d rx=%d sample=%02X%02X crc=%02X %s\r\n",
+         (int)combined, user_reg, (int)tx, (int)rx,
+         sample[0], sample[1], sample[2],
+         combined == MSG_OK && tx == MSG_OK && crc_ok ? "PASS" : "FAIL");
   while (true) chThdSleepMilliseconds(1000);
 }

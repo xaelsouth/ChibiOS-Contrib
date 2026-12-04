@@ -182,7 +182,10 @@ __STATIC_INLINE void efr32_enable_clock_sources(void) {
   LFXO->CTRL_SET = LFXO_CTRL_FORCEEN;
 
   {
-    volatile uint32_t spin = 4000000UL;
+    /* Bounded but generous: a cold 32 kHz crystal can take over a second to
+       start, and every LF clock tree selected from LFXO (LCDCLK, EM23GRPACLK,
+       SYSRTCCLK) latches a dead mux if the source is selected before RDY. */
+    volatile uint32_t spin = 200000000UL;
     while (((LFXO->STATUS & (_LFXO_STATUS_RDY_MASK | _LFXO_STATUS_ENS_MASK)) !=
             (LFXO_STATUS_RDY | LFXO_STATUS_ENS)) && (--spin != 0U)) {
     }
@@ -310,6 +313,21 @@ __STATIC_INLINE void efr32_enable_em23grpaclk(void) {
 #endif
 }
 
+__STATIC_INLINE void efr32_enable_em4grpaclk(void) {
+
+#if EFR32_LFXO_ENABLED && (EFR32_EM4GRPACLKSEL == EFR32_EM4GRPACLKSEL_LFXO)
+  CMU->EM4GRPACLKCTRL = CMU_EM4GRPACLKCTRL_CLKSEL_LFXO;
+#elif EFR32_LFRCO_ENABLED && (EFR32_EM4GRPACLKSEL == EFR32_EM4GRPACLKSEL_LFRCO)
+  CMU->EM4GRPACLKCTRL = CMU_EM4GRPACLKCTRL_CLKSEL_LFRCO;
+#elif EFR32_ULFRCO_ENABLED && (EFR32_EM4GRPACLKSEL == EFR32_EM4GRPACLKSEL_ULFRCO)
+  CMU->EM4GRPACLKCTRL = CMU_EM4GRPACLKCTRL_CLKSEL_ULFRCO;
+#elif EFR32_EM4GRPACLKSEL == EFR32_EM4GRPACLKSEL_NOCLOCK
+  CMU->EM4GRPACLKCTRL = 0U;
+#else
+#error "No enabled clock source selected for EFR32_EM4GRPACLK"
+#endif
+}
+
 __STATIC_INLINE void efr32_enable_buram(void) {
 
   CMU->CLKEN0_SET = CMU_CLKEN0_BURAM;
@@ -417,6 +435,7 @@ void efr32_clock_init(void) {
   efr32_enable_em01grpaclk();
   efr32_enable_em01grpcclk();
   efr32_enable_em23grpaclk();
+  efr32_enable_em4grpaclk();
   efr32_enable_buram();
   efr32_enable_eusartclk();
   efr32_enable_vdacclk();
