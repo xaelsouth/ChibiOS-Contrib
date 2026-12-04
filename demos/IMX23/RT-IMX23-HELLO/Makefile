@@ -50,7 +50,7 @@ include $(CHIBIOS)/os/common/ports/ARM/compilers/GCC/mk/port_generic.mk
 # Other files.
 include $(CHIBIOS)/tools/mk/autobuild.mk
 
-# HAL streams lib (chprintf) and xshell on the debug serial.
+# HAL streams lib (chprintf) and shell on the debug serial.
 include $(CHIBIOS)/os/hal/lib/streams/streams.mk
 include $(CHIBIOS)/os/various/shell/shell.mk
 
@@ -60,6 +60,13 @@ ALLINC += $(CHIBIOS_CONTRIB)/os/various/devices_lib/ethernet
 
 # MXS DCP hardware crypto (devices_lib/crypto) — used by dcp/sbtool cmds.
 include $(CHIBIOS_CONTRIB)/os/various/devices_lib/crypto/mxs_dcp.mk
+
+# MXS display pipeline: LCDIF framebuffer + PXP pixel converter
+# (devices_lib/display).
+include $(CHIBIOS_CONTRIB)/os/various/devices_lib/display/mxs_display.mk
+
+# MXS audioout DAC playback (devices_lib/audio).
+include $(CHIBIOS_CONTRIB)/os/various/devices_lib/audio/mxs_audio.mk
 
 # Generic matrix keypad (devices_lib/keypad).
 include $(CHIBIOS_CONTRIB)/os/various/devices_lib/keypad/keypad.mk
@@ -98,8 +105,16 @@ ALLCSRC += $(filter-out $(CHIBIOS)/ext/lwip/src/netif/ppp/polarssl/% \
 # from mbedTLS 2.x but 3.x removed (certs.h, net.h, ssl_internal.h).
 include $(CHIBIOS_CONTRIB)/os/various/mbedtls_bindings/mbedtls.mk
 
-# Network services: telnetd (TCP/23), TFTP + HTTPS on LittleFS.
-include $(CHIBIOS_CONTRIB)/os/various/devices_lib/net_services/net_services.mk
+# Network services are demo-local (net/): telnetd (TCP/23), TFTP on
+# LittleFS, HTTPS firmware upload (stores into this demo's LittleFS),
+# sio_sio glue; plus the lwIP net shell commands from os/various/cli.
+ALLCSRC += net/telnetd.c \
+           net/tftpd_lfs.c \
+           net/httpsd.c \
+           net/sio_sio.c \
+           $(CHIBIOS_CONTRIB)/os/various/cli/net_shell.c
+ALLINC += net \
+          $(CHIBIOS_CONTRIB)/os/various/cli
 
 # LVGL + i.MX23 LCDIF/PXP port layer (EVK has the 4.3" LCD; the LVGL port
 # layer itself is demo-local, see lvgl/).
