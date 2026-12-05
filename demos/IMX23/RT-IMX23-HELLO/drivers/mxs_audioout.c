@@ -26,6 +26,7 @@
 #include "hal.h"
 #if defined(__has_include)
 #if __has_include("imx23_dma.h")
+#include "imx23.h"
 #include "imx23_dma.h"   /* APBX DMA engine (port-level) */
 #endif
 #endif
@@ -70,7 +71,7 @@ static const mxs_dacsr_t dacsr_table[] = {
 /*===========================================================================*/
 
 static mxs_audio_config_t audio_cfg;
-static imx23_dma_ccw_t audio_ccw;
+static imx23_dma_ccw_t audio_ccw IMX23_DMA_BUF;   /* APBX audio DMA reads this */
 
 /*===========================================================================*/
 /* Module local functions.                                                   */

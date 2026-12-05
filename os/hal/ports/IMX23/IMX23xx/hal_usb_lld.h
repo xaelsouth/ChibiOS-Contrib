@@ -191,7 +191,6 @@ struct USBDriver {
   usbstate_t                    saved_state;
   /* ci13xxx specific fields (QH list is a static 2048-aligned array in
      the .c file). */
-  imx23_usb_td_t                td[2U * IMX23_USB_NUM_EP] __attribute__((aligned(32)));
   imx23_usb_td_t                *td_in[IMX23_USB_NUM_EP];
   imx23_usb_td_t                *td_out[IMX23_USB_NUM_EP];
 };

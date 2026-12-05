@@ -6,16 +6,21 @@ work complete.
 
 ## Platform and display
 
-- [ ] Enable the MMU with a flat section map and I/D caches. Add guard mappings
-  for null pointers, unmapped holes and stack guards, with a data-abort report
-  and reboot.
-- [ ] Before enabling caches for DMA, reserve a physically contiguous,
-  DMA-accessible pool for descriptors, buffers and LVGL framebuffers shared with
-  LCDIF/PXP. Map it non-cacheable, enforce alignment and avoid cacheable aliases;
-  use explicit cache maintenance where non-cacheable buffers are impractical.
-  Validate GPMI/BCH, SSP, USB, LCDIF/PXP, DCP and audio. A static reservation
-  can provide this without implementing Linux CMA.
+- [ ] Validate the enabled identity MMU map and I/D caches on the board. Add
+  null and stack guards; low exception vectors currently require address zero
+  to remain mapped. Unmapped holes fault and data aborts attempt a debug UART
+  report followed by a chip reset; the report is not retained across reset.
+- [ ] Validate the non-cacheable `.dma` reservation and every DMA user with
+  caches enabled, including GPMI/BCH, USB, LCDIF/PXP, DCP and audio. Audit
+  callers that supply their own buffers, use explicit cache maintenance where
+  non-cacheable buffers are impractical, and verify ordering at handoff.
+  A 32x32 PXP RGB565-to-RGB888 conversion passed with caches enabled, also
+  while LCDIF and CPU-rendered LVGL were active. PXP-rendered LVGL with
+  animated partial updates also worked on the EVK with caches enabled.
 - [ ] Re-enable and validate the full LCD/LVGL/touch build (`SHELL_ONLY=0`).
+- [ ] Fix and calibrate LVGL touch input: with MMU and caches enabled, a
+  stationary hold was stable but a continuous drag produced repeated
+  press/release transitions and erratic slider movement.
 - [ ] Implement an `i2c-detect` command to scan for devices on an I2C bus.
 
 ## NAND

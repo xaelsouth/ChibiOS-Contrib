@@ -107,6 +107,7 @@ void imx23_dma_reset(unsigned bus, unsigned ch) {
  */
 void imx23_dma_start(unsigned bus, unsigned ch, imx23_dma_ccw_t *ccw) {
 
+  imx23_dma_barrier();
   IMX23_REG(IMX23_DMA_CH_NXTCMDAR(bus, ch)) = (uint32_t)(uintptr_t)ccw;
   /* Kick the channel: one semaphore increment per pending command. */
   IMX23_REG(IMX23_DMA_CH_SEMA(bus, ch)) = 1U;
@@ -125,6 +126,7 @@ void imx23_dma_start(unsigned bus, unsigned ch, imx23_dma_ccw_t *ccw) {
 void imx23_dma_start_chain(unsigned bus, unsigned ch, imx23_dma_ccw_t *ccw,
                            unsigned ndesc) {
 
+  imx23_dma_barrier();
   IMX23_REG(IMX23_DMA_CH_NXTCMDAR(bus, ch)) = (uint32_t)(uintptr_t)ccw;
   /* Kick the channel: one semaphore increment per pending command. */
   IMX23_REG(IMX23_DMA_CH_SEMA(bus, ch)) = ndesc;

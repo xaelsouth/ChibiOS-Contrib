@@ -28,6 +28,7 @@
 
 #include "hal.h"
 #include "hal_usb.h"
+#include <string.h>
 
 #if (HAL_USE_USB == TRUE) && (IMX23_USB_USE_USB1 == TRUE) || defined(__DOXYGEN__)
 
@@ -53,7 +54,11 @@ USBDriver USBD1;
 /*===========================================================================*/
 
 /* QH list: 2 per endpoint (even = OUT, odd = IN), 2048-byte aligned. */
-static imx23_usb_qh_t usb_qh[2U * IMX23_USB_NUM_EP] __attribute__((aligned(2048)));
+static imx23_usb_qh_t usb_qh[2U * IMX23_USB_NUM_EP] __attribute__((section(".dma"), aligned(2048)));
+static imx23_usb_td_t usb_td[2U * IMX23_USB_NUM_EP] __attribute__((section(".dma"), aligned(32)));
+static uint8_t ep0_tx_dma[EP0_MAX_PACKET_SIZE] IMX23_DMA_BUF;
+static uint8_t ep0_rx_dma[EP0_MAX_PACKET_SIZE] IMX23_DMA_BUF;
+static size_t usb_armed[2U * IMX23_USB_NUM_EP];
 
 /* EP0 state and configuration (callbacks are provided by hal_usb.c). */
 static struct {
@@ -149,12 +154,26 @@ static void usb_qh_init_all(USBDriver *usbp) {
 static void usb_ep_arm(USBDriver *usbp, usbep_t ep, bool in,
                        uint8_t *buf, size_t n) {
   imx23_usb_qh_t *qh = usb_qh_get(ep, in);
-  imx23_usb_td_t *td = &usbp->td[2U * ep + (in ? 1U : 0U)];
-  uint32_t addr = (uint32_t)(uintptr_t)buf;
+  imx23_usb_td_t *td = &usb_td[2U * ep + (in ? 1U : 0U)];
+  uint32_t addr;
 
   if (n > EP_MAX_LENGTH_TRANSFER) {
     n = EP_MAX_LENGTH_TRANSFER;
   }
+  if (ep == 0U && n != 0U) {
+    if (n > EP0_MAX_PACKET_SIZE) {
+      n = EP0_MAX_PACKET_SIZE;
+    }
+    if (in) {
+      memcpy(ep0_tx_dma, buf, n);
+      buf = ep0_tx_dma;
+    }
+    else {
+      buf = ep0_rx_dma;
+    }
+  }
+  usb_armed[2U * ep + (in ? 1U : 0U)] = n;
+  addr = (uint32_t)(uintptr_t)buf;
 
   td->next  = IMX23_USB_TD_TERMINATE;
   td->info  = IMX23_USB_TD_BYTES(n) | IMX23_USB_TD_IOC | IMX23_USB_TD_ACTIVE;
@@ -176,6 +195,7 @@ static void usb_ep_arm(USBDriver *usbp, usbep_t ep, bool in,
   qh->info  = 0U;
 
   /* Prime the endpoint. */
+  imx23_dma_barrier();
   IMX23_REG(IMX23_USBC_ENDPTPRIME) = in ? IMX23_EPT_TX(ep) : IMX23_EPT_RX(ep);
 }
 
@@ -298,7 +318,7 @@ bool imx23_usb_poll_transfer(USBDriver *usbp, usbep_t ep, bool in,
       (!in && usb_poll_rx_status != IMX23_USB_POLL_RX_IDLE) ||
       buffer == NULL || transferred == NULL || capacity == 0U ||
       capacity > 4096U || usb_poll_interrupted()) return false;
-  td = &usbp->td[2U * ep + (in ? 1U : 0U)];
+  td = &usb_td[2U * ep + (in ? 1U : 0U)];
   usb_ep_arm(usbp, ep, in, buffer, capacity);
   while ((IMX23_REG(IMX23_USBC_ENDPTCOMPLETE) & mask) == 0U) {
     if (usb_poll_interrupted() || (td->info & 0x68U) != 0U) return false;
@@ -382,7 +402,7 @@ static CH_IRQ_HANDLER(usb_isr) {
 
         if (td != NULL && epcp != NULL && epcp->in_state != NULL) {
           USBInEndpointState *isp = epcp->in_state;
-          uint32_t armed = isp->txsize - isp->txcnt;
+          uint32_t armed = usb_armed[2U * ep + 1U];
           uint32_t remaining = (td->info >> 16) & 0x7FFFU;
           uint32_t xfer = (remaining < armed) ? (armed - remaining) : 0U;
 
@@ -408,11 +428,17 @@ static CH_IRQ_HANDLER(usb_isr) {
         if (td != NULL && epcp != NULL && epcp->out_state != NULL) {
           USBOutEndpointState *osp = epcp->out_state;
           uint32_t remaining, n;
+          uint32_t armed = usb_armed[2U * ep];
 
           remaining = (td->info >> 16) & 0x7FFFU;
-          n = (osp->rxsize > remaining) ? (osp->rxsize - remaining) : 0U;
+          n = (armed > remaining) ? (armed - remaining) : 0U;
+          if (ep == 0U && n != 0U) {
+            memcpy(osp->rxbuf, ep0_rx_dma, n);
+          }
           usb_last_rx[ep] = (uint16_t)n;
-          osp->rxbuf  += n;
+          if (n != 0U) {
+            osp->rxbuf += n;
+          }
           osp->rxcnt  += n;
           osp->rxsize -= n;
           usbp->receiving &= (uint16_t)~(1U << ep);

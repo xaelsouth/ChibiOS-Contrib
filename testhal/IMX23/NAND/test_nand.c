@@ -49,24 +49,24 @@ void imx23_dma_start_chain(unsigned bus, unsigned ch, imx23_dma_ccw_t *ccw,
   if (calls++ == 0U) {
     captured_count = count;
     memcpy(captured, ccw, count * sizeof(*ccw));
-    memcpy(command, driver.cmd_buf, sizeof(command));
+    memcpy(command, imx23_nand_cmd_buf, sizeof(command));
     erased_data = true;
     for (unsigned i = 0U; i < driver.geo.page_size + driver.geo.oob_size; i++) {
-      if (driver.data_buf[i] != 0xFFU) {
+      if (imx23_nand_data_buf[i] != 0xFFU) {
         erased_data = false;
         break;
       }
     }
   }
   else if (scrub_read && count == 5U &&
-           driver.cmd_buf[0] == IMX23_NAND_CMD_READ0) {
-    memset(driver.data_buf, 0xFF, driver.geo.page_size + driver.geo.oob_size);
+           imx23_nand_cmd_buf[0] == IMX23_NAND_CMD_READ0) {
+    memset(imx23_nand_data_buf, 0xFF, driver.geo.page_size + driver.geo.oob_size);
     if (scrub_corrupt) {
-      memset(driver.data_buf, 0, 3U);
+      memset(imx23_nand_data_buf, 0, 3U);
     }
   }
   else {
-    driver.data_buf[0] = fail_mark_status && calls == 5U ?
+    imx23_nand_data_buf[0] = fail_mark_status && calls == 5U ?
                          IMX23_NAND_STATUS_FAIL : test_status;
   }
 }
@@ -136,7 +136,7 @@ int main(void) {
   assert((captured[2].pio[0] & (3U << 24)) == IMX23_GPMI_CTRL0_CMD_MODE_WAITRDY);
   assert((captured[3].pio[0] & (3U << 24)) == IMX23_GPMI_CTRL0_CMD_MODE_READ);
 
-  memset(driver.data_buf, 0U, sizeof(driver.data_buf));
+  memset(imx23_nand_data_buf, 0U, sizeof(imx23_nand_data_buf));
   reset_capture();
   assert(imx23_nand_write_page_raw(&driver, 0x12340U, NULL, NULL) == IMX23_NAND_OK);
   assert(memcmp(command, write_expected, sizeof(write_expected)) == 0);
@@ -185,8 +185,8 @@ int main(void) {
   driver.l2p[1] = 7U;
   IMX23_REG(IMX23_BCH_CTRL) = IMX23_BCH_CTRL_COMPLETE_IRQ;
   IMX23_REG(IMX23_BCH_STATUS0) = 0U;
-  memset(driver.aux_buf, 0, sizeof(driver.aux_buf));
-  memset(driver.data_buf, 0xa5, sizeof(driver.data_buf));
+  memset(imx23_nand_aux_buf, 0, sizeof(imx23_nand_aux_buf));
+  memset(imx23_nand_data_buf, 0xa5, sizeof(imx23_nand_data_buf));
   reset_capture();
   assert(imx23_nand_pread(&driver, 7U, driver.geo.page_size * 2U + 3U,
                            test_page, 5U) == IMX23_NAND_OK);

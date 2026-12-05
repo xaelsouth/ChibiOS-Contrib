@@ -68,6 +68,8 @@ typedef struct {
   bool          use_pxp;              /* flush via PXP, else CPU blit    */
   volatile uint32_t flushes;          /* completed flush callbacks       */
   volatile uint32_t rendered_frames;
+  volatile uint32_t pxp_jobs;
+  volatile uint32_t pxp_errors;
   volatile uint32_t touch_errors;     /* failed touch conversions        */
   volatile uint32_t touch_pressed;
   volatile uint32_t touch_released;

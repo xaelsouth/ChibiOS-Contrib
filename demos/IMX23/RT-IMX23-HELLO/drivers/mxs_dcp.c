@@ -49,6 +49,20 @@
 
 MXSDCPDriver MXSDCP1;
 
+/* DMA-shared descriptor/bounce buffers (formerly struct members; GCC does
+   not allow section attributes on members). The DCP AHB master reads/writes
+   these, so on i.MX23 with caches on they must be non-cacheable (.dma). */
+#if defined(MXS_DCP_HAVE_IMX23_PORT)
+#define MXS_DCP_DMA_BUF         __attribute__((section(".dma"), aligned(64)))
+#else
+#define MXS_DCP_DMA_BUF
+#endif
+static mxs_dcp_desc_t dcp_desc MXS_DCP_DMA_BUF;
+static uint8_t dcp_bounce[MXS_DCP_CHUNK] MXS_DCP_DMA_BUF;
+static uint8_t dcp_bounce2[MXS_DCP_CHUNK] MXS_DCP_DMA_BUF;
+static uint8_t dcp_keybuf[32U] MXS_DCP_DMA_BUF;
+static uint8_t dcp_digest[MXS_DCP_SHA256_LEN] MXS_DCP_DMA_BUF;
+
 /*===========================================================================*/
 /* Module local variables.                                                   */
 /*===========================================================================*/
@@ -75,6 +89,9 @@ static bool dcp_irq_handler(void) {
 static int dcp_run(MXSDCPDriver *dcp, mxs_dcp_desc_t *desc) {
   unsigned i;
 
+#if defined(MXS_DCP_HAVE_IMX23_PORT)
+  imx23_dma_barrier();
+#endif
   MXS_DCP_REG(MXS_DCP_CH_STAT_CLR(DCP_CHAN)) = 0xFFFFFFFFU;
   MXS_DCP_REG(MXS_DCP_CH_CMDPTR(DCP_CHAN)) = (uint32_t)desc;
   MXS_DCP_REG(MXS_DCP_CH_SEMA(DCP_CHAN)) = 1U;    /* kick the channel      */
@@ -93,11 +110,6 @@ static int dcp_run(MXSDCPDriver *dcp, mxs_dcp_desc_t *desc) {
     return MXS_DCP_ERR_HW;
   }
   return MXS_DCP_OK;
-}
-
-static bool need_bounce(const void *p) {
-
-  return (((uint32_t)p & 0x3U) != 0U);
 }
 
 /*===========================================================================*/
@@ -147,38 +159,37 @@ int mxs_dcp_init(MXSDCPDriver *dcp) {
 
 int mxs_dcp_sha256(MXSDCPDriver *dcp, const uint8_t *in, size_t len,
                      uint8_t out[MXS_DCP_SHA256_LEN]) {
-  mxs_dcp_desc_t *desc = &dcp->desc;
-  const uint8_t *src = in;
+  mxs_dcp_desc_t *desc = &dcp_desc;
   int rc;
 
-  if (need_bounce(in) || need_bounce(out)) {
-    if (len > sizeof(dcp->bounce)) {
-      return MXS_DCP_ERR_SIZE;
-    }
-    memcpy(dcp->bounce, in, len);
-    src = dcp->bounce;
+  /* Always bounce through .dma memory: with caches on the DCP must not
+     read/write the caller's (cacheable) buffers directly. */
+  if (len > sizeof(dcp_bounce)) {
+    return MXS_DCP_ERR_SIZE;
   }
+  memcpy(dcp_bounce, in, len);
 
   memset(desc, 0, sizeof(*desc));
   desc->control0 = MXS_DCP_C0_DECR_SEMAPHORE | MXS_DCP_C0_INTERRUPT |
                     MXS_DCP_C0_ENABLE_HASH | MXS_DCP_C0_HASH_INIT |
                     MXS_DCP_C0_HASH_TERM;
   desc->control1 = MXS_DCP_C1_HASH_SELECT_SHA256;
-  desc->source      = (uint32_t)src;
+  desc->source      = (uint32_t)(uintptr_t)dcp_bounce;
   desc->destination = 0U;
   desc->size        = (uint32_t)len;
-  desc->payload     = (uint32_t)out;   /* digest lands here on HASH_TERM */
+  desc->payload     = (uint32_t)(uintptr_t)dcp_digest;  /* HASH_TERM target */
 
   rc = dcp_run(dcp, desc);
+  if (rc == MXS_DCP_OK) {
+    memcpy(out, dcp_digest, MXS_DCP_SHA256_LEN);
+  }
   return rc;
 }
 
 int mxs_dcp_aes128(MXSDCPDriver *dcp, const uint8_t *in, uint8_t *out,
                      size_t len, const uint8_t *key, uint8_t key_select,
                      bool encrypt, bool cbc, const uint8_t *iv) {
-  mxs_dcp_desc_t *desc = &dcp->desc;
-  const uint8_t *src = in;
-  uint8_t *dst = out;
+  mxs_dcp_desc_t *desc = &dcp_desc;
   int rc;
 
   if ((len % MXS_DCP_AES_BLOCK) != 0U) {
@@ -187,26 +198,22 @@ int mxs_dcp_aes128(MXSDCPDriver *dcp, const uint8_t *in, uint8_t *out,
   if (cbc && iv == NULL) {
     return MXS_DCP_ERR_ALIGN;
   }
-
-  /* Bounce unaligned src/dst through the aligned chunk buffer. */
-  if (need_bounce(in) || need_bounce(out)) {
-    if (len > sizeof(dcp->bounce)) {
-      return MXS_DCP_ERR_SIZE;
-    }
-    memcpy(dcp->bounce, in, len);
-    src = dcp->bounce;
-    dst = dcp->bounce;   /* in-place style: desc src=dst is not allowed,
-                            so use a second pass below */
+  if (len > sizeof(dcp_bounce)) {
+    return MXS_DCP_ERR_SIZE;
   }
+
+  /* Always bounce src/dst through .dma memory (caches on: the DCP must not
+     touch the caller's cacheable buffers). */
+  memcpy(dcp_bounce, in, len);
 
   /* Payload: explicit key -> key||IV (32 bytes); slot/OTP/unique -> IV only
      in the second half (first half ignored). */
-  memset(dcp->keybuf, 0, sizeof(dcp->keybuf));
+  memset(dcp_keybuf, 0, sizeof(dcp_keybuf));
   if (key != NULL) {
-    memcpy(dcp->keybuf, key, 16U);
+    memcpy(dcp_keybuf, key, 16U);
   }
   if (cbc && iv != NULL) {
-    memcpy(dcp->keybuf + 16U, iv, 16U);
+    memcpy(dcp_keybuf + 16U, iv, 16U);
   }
 
   memset(desc, 0, sizeof(*desc));
@@ -225,18 +232,14 @@ int mxs_dcp_aes128(MXSDCPDriver *dcp, const uint8_t *in, uint8_t *out,
                     (cbc ? MXS_DCP_C1_CIPHER_MODE_CBC
                          : MXS_DCP_C1_CIPHER_MODE_ECB) |
                     ((uint32_t)key_select << MXS_DCP_C1_KEY_SELECT_SHIFT);
-  desc->source      = (uint32_t)src;
-  desc->destination = (uint32_t)dst;
+  desc->source      = (uint32_t)(uintptr_t)dcp_bounce;
+  desc->destination = (uint32_t)(uintptr_t)dcp_bounce2;
   desc->size        = (uint32_t)len;
-  desc->payload     = (uint32_t)dcp->keybuf;
+  desc->payload     = (uint32_t)(uintptr_t)dcp_keybuf;
 
-  if (src == dst) {
-    /* Bounced case: run in place is fine (DCP reads then writes), but we
-       bounced into one buffer, so src/dst already alias. */
-  }
   rc = dcp_run(dcp, desc);
-  if (rc == MXS_DCP_OK && dst == dcp->bounce && out != dcp->bounce) {
-    memcpy(out, dcp->bounce, len);
+  if (rc == MXS_DCP_OK) {
+    memcpy(out, dcp_bounce2, len);
   }
   return rc;
 }

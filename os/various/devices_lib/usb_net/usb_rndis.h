@@ -59,6 +59,11 @@
 #define USB_RNDIS_MSC_IFACE     2U
 #endif
 
+/* Buffers the USB controller DMAs to/from. They live in the .dma linker
+   section so the region can be mapped non-cacheable when the MMU/caches are
+   enabled (64-byte alignment matches the ci13xxx queue head alignment). */
+#define USB_DMA_BUF             __attribute__((section(".dma"), aligned(64)))
+
 /*===========================================================================*/
 /* Module constants.                                                         */
 /*===========================================================================*/
@@ -124,10 +129,6 @@ typedef struct {
   uint32_t                  packet_filter;
   uint32_t                  rndis_state;
   uint8_t                   mac[6];
-  /* RX path (host -> device). */
-  uint8_t                   rx_buf[USB_RNDIS_MAX_FRAME + 64U];
-  /* TX path (device -> host). */
-  uint8_t                   tx_buf[USB_RNDIS_MAX_FRAME + 64U];
   bool                      tx_busy;
   uint16_t                  tx_len;
 } usb_rndis_t;

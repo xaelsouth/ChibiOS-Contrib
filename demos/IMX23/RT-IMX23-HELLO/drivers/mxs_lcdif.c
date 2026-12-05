@@ -212,6 +212,9 @@ void mxs_lcdif_init(const mxs_lcdif_timing_t *t, void *fb) {
   lcd->VDCTRL4 |= MXS_LCDIF_VDCTRL4_SYNC_SIGNALS_ON;
 
   /* FIFO clear release, then RUN. */
+#if defined(MXS_DISPLAY_HAVE_IMX23_PORT)
+  imx23_dma_barrier();
+#endif
   lcd->CTRL1_CLR = MXS_LCDIF_CTRL1_FIFO_CLEAR;
   lcd->CTRL_SET = MXS_LCDIF_CTRL_RUN;
 }
@@ -224,6 +227,9 @@ void *mxs_lcdif_get_fb(void) {
 void mxs_lcdif_set_fb(void *fb) {
 
   lcd_fb = fb;
+#if defined(MXS_DISPLAY_HAVE_IMX23_PORT)
+  imx23_dma_barrier();
+#endif
   MXS_LCDIF->CUR_BUF = (uint32_t)(uintptr_t)fb;
   MXS_LCDIF->NEXT_BUF = (uint32_t)(uintptr_t)fb;
 }

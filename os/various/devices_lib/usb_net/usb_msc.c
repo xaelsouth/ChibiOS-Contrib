@@ -112,8 +112,8 @@ static semaphore_t        ev_sem;
 static volatile uint32_t  ev_flags;
 static volatile msc_state_t state;
 
-static uint8_t cbw_rx[31U], cbw[31U], csw[13U];
-static uint8_t data_buf[USB_MSC_DATA_BUF_SIZE];
+static uint8_t cbw_rx[31U] USB_DMA_BUF, cbw[31U] USB_DMA_BUF, csw[13U] USB_DMA_BUF;
+static uint8_t data_buf[USB_MSC_DATA_BUF_SIZE] USB_DMA_BUF;
 static uint8_t max_lun_resp;
 
 /* Current command context (owned by the worker thread). */

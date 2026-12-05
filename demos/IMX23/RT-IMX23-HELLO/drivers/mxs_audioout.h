@@ -114,6 +114,8 @@ void mxs_audio_config(const mxs_audio_config_t *cfg);
 
 /**
  * @brief   Plays a buffer of interleaved stereo PCM (blocking, DMA).
+ * @note    With caches enabled the caller must provide DMA-coherent memory
+ *          and keep it valid until playback completes.
  *
  * @param[in] buf       PCM data (L/R interleaved, cfg->bits wide)
  * @param[in] bytes     number of bytes (multiple of 4)

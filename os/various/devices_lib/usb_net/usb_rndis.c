@@ -67,7 +67,7 @@ static USBInEndpointState ep3_in_state;
 static USBInEndpointState ep4_in_state;
 #endif
 static USBOutEndpointState ep3_out_state;
-static SerialUSBDriver serial_usb;
+static SerialUSBDriver serial_usb USB_DMA_BUF;   /* SDU queue buffers are DMA-shared */
 static SerialUSBConfig serial_usb_cfg;
 static volatile uint32_t serial_epoch;
 static volatile uint32_t serial_bus_epoch;
@@ -77,13 +77,17 @@ static bool serial_reconfigured;
 
 /* EP0 OUT scratch for class requests with an OUT data stage
    (CDC SEND_ENCAPSULATED_COMMAND carrying a RNDIS message). */
-static uint8_t  ep0_out_buf[256U];
+static uint8_t  ep0_out_buf[256U] USB_DMA_BUF;
 static uint32_t ep0_out_len;
 
 /* RNDIS response scratch: filled when a RNDIS message arrives, returned to
    the host by the next GET_ENCAPSULATED_RESPONSE control read. */
-static uint8_t  rndis_resp[256U];
+static uint8_t  rndis_resp[256U] USB_DMA_BUF;
 static uint32_t rndis_resp_len;
+
+/* RNDIS bulk payload buffers (host <-> device), DMA-shared: .dma section. */
+static uint8_t  rndis_rx_buf[USB_RNDIS_MAX_FRAME + 64U] USB_DMA_BUF;
+static uint8_t  rndis_tx_buf[USB_RNDIS_MAX_FRAME + 64U] USB_DMA_BUF;
 
 /*===========================================================================*/
 /* Descriptors.                                                              */
@@ -250,7 +254,7 @@ static uint32_t rndis_response(uint32_t msg_type, uint32_t request_id,
     put_le32(p + 16, 1U);             /* RNDIS 1.0, connectionless 802.3 */
     put_le32(p + 24, 1U);
     put_le32(p + 32, 1U);             /* One packet per message. */
-    put_le32(p + 36, sizeof(rndis->rx_buf));
+    put_le32(p + 36, sizeof(rndis_rx_buf));
   }
   if (data_len != 0U) {
     memcpy(p + header_len, data, data_len);
@@ -316,7 +320,7 @@ static uint32_t rndis_query_oid(uint32_t oid, uint32_t request_id) {
 /* Send a zero-length RESPONSE_AVAILABLE notification on the interrupt EP so
    hosts that poll it know a control response is waiting. */
 static void send_notification(USBDriver *usbp) {
-  static uint8_t notif[8U];
+  static uint8_t notif[8U] USB_DMA_BUF;
 
   notif[0] = CDC_NOTIFICATION;
   notif[1] = RNDIS_RESPONSE_AVAILABLE;
@@ -504,7 +508,7 @@ static const USBDescriptor *get_descriptor(USBDriver *usbp, uint8_t dtype,
 /* Bulk OUT callback: a RNDIS data packet from the host (ISR context). */
 static void ep1_out_cb(USBDriver *usbp, usbep_t ep) {
   USBOutEndpointState *osp = usbp->epc[ep]->out_state;
-  const uint8_t *msg = rndis->rx_buf;
+  const uint8_t *msg = rndis_rx_buf;
   uint32_t data_off, data_len, msg_len;
 
   if (osp->rxcnt >= RNDIS_DATA_HDR_LEN &&
@@ -523,7 +527,7 @@ static void ep1_out_cb(USBDriver *usbp, usbep_t ep) {
   }
   /* Re-arm the OUT endpoint. */
   osalSysLockFromISR();
-  usbStartReceiveI(usbp, ep, rndis->rx_buf, sizeof(rndis->rx_buf));
+  usbStartReceiveI(usbp, ep, rndis_rx_buf, sizeof(rndis_rx_buf));
   osalSysUnlockFromISR();
 }
 
@@ -617,7 +621,7 @@ static void event_cb(USBDriver *usbp, usbevent_t event) {
 #endif
     rndis->configured = true;
     /* Start listening on the bulk OUT endpoint. */
-    usbStartReceiveI(usbp, EP_BULK, rndis->rx_buf, sizeof(rndis->rx_buf));
+    usbStartReceiveI(usbp, EP_BULK, rndis_rx_buf, sizeof(rndis_rx_buf));
     osalSysUnlockFromISR();
     break;
   case USB_EVENT_UNCONFIGURED:
@@ -743,7 +747,7 @@ bool usb_rndis_serial_releaseI(bool endpoint_flushed, bool link_intact) {
 #endif
 
 bool usb_rndis_send(usb_rndis_t *rp, const uint8_t *frame, uint16_t len) {
-  uint8_t *p = rp->tx_buf;
+  uint8_t *p = rndis_tx_buf;
   uint16_t frame_len = len;
   uint16_t transfer_len;
 
@@ -774,7 +778,7 @@ bool usb_rndis_send(usb_rndis_t *rp, const uint8_t *frame, uint16_t len) {
 
   rp->tx_busy = true;
   rp->tx_len  = transfer_len;
-  usbStartTransmitI(rp->usbp, EP_BULK, rp->tx_buf, rp->tx_len);
+  usbStartTransmitI(rp->usbp, EP_BULK, rndis_tx_buf, rp->tx_len);
   osalSysUnlock();
   return true;
 }

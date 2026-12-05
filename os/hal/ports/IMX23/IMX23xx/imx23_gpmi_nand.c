@@ -77,6 +77,13 @@
 
 IMX23NANDDriver IMX23NAND1;
 
+/* DMA-shared command/page/aux buffers (formerly struct members; GCC does not
+   allow section attributes on members). Non-cacheable via .dma. */
+static uint8_t imx23_nand_cmd_buf[8U] IMX23_DMA_BUF;
+static uint8_t imx23_nand_data_buf[IMX23_NAND_MAX_PAGE_TOTAL] IMX23_DMA_BUF;
+static uint8_t imx23_nand_aux_buf[IMX23_NAND_MAX_AUX] IMX23_DMA_BUF;
+static imx23_dma_ccw_t imx23_nand_ccw[8] IMX23_DMA_BUF;
+
 /*===========================================================================*/
 /* Module local variables.                                                   */
 /*===========================================================================*/
@@ -137,8 +144,9 @@ static uint32_t ctrl0_base(IMX23NANDDriver *np) {
 /* PIO-only descriptor (optionally with a mem->periph byte phase). */
 static void ccw_cmd(IMX23NANDDriver *np, unsigned i, uint32_t ctrl0,
                     const uint8_t *buf, unsigned n) {
-  imx23_dma_ccw_t *c = &np->ccw[i];
+  imx23_dma_ccw_t *c = &imx23_nand_ccw[i];
 
+  (void)np;
   c->bits    = IMX23_CCW_COMMAND_READ | IMX23_CCW_CHAIN |
                IMX23_CCW_WAIT4END | IMX23_CCW_SEMAPHORE |
                IMX23_CCW_PIO_NUM(1U);
@@ -149,8 +157,9 @@ static void ccw_cmd(IMX23NANDDriver *np, unsigned i, uint32_t ctrl0,
 
 /* Wait-for-ready descriptor. */
 static void ccw_wait_ready(IMX23NANDDriver *np, unsigned i, uint32_t ctrl0) {
-  imx23_dma_ccw_t *c = &np->ccw[i];
+  imx23_dma_ccw_t *c = &imx23_nand_ccw[i];
 
+  (void)np;
   c->bits    = IMX23_CCW_COMMAND_NO_XFER | IMX23_CCW_CHAIN |
                IMX23_CCW_WAIT4READY | IMX23_CCW_WAIT4END |
                IMX23_CCW_SEMAPHORE | IMX23_CCW_PIO_NUM(1U);
@@ -162,8 +171,9 @@ static void ccw_wait_ready(IMX23NANDDriver *np, unsigned i, uint32_t ctrl0) {
 /* Raw data read (peripheral -> memory, no ECC). */
 static void ccw_read_raw(IMX23NANDDriver *np, unsigned i, uint32_t ctrl0,
                          uint8_t *buf, unsigned n) {
-  imx23_dma_ccw_t *c = &np->ccw[i];
+  imx23_dma_ccw_t *c = &imx23_nand_ccw[i];
 
+  (void)np;
   c->bits    = IMX23_CCW_COMMAND_WRITE | IMX23_CCW_CHAIN |
                IMX23_CCW_WAIT4END | IMX23_CCW_SEMAPHORE |
                IMX23_CCW_PIO_NUM(1U);
@@ -175,8 +185,9 @@ static void ccw_read_raw(IMX23NANDDriver *np, unsigned i, uint32_t ctrl0,
 /* Raw data write (memory -> peripheral, no ECC). */
 static void ccw_write_raw(IMX23NANDDriver *np, unsigned i, uint32_t ctrl0,
                           const uint8_t *buf, unsigned n) {
-  imx23_dma_ccw_t *c = &np->ccw[i];
+  imx23_dma_ccw_t *c = &imx23_nand_ccw[i];
 
+  (void)np;
   c->bits    = IMX23_CCW_COMMAND_READ | IMX23_CCW_CHAIN |
                IMX23_CCW_WAIT4END | IMX23_CCW_SEMAPHORE |
                IMX23_CCW_PIO_NUM(1U);
@@ -187,7 +198,7 @@ static void ccw_write_raw(IMX23NANDDriver *np, unsigned i, uint32_t ctrl0,
 
 /* BCH page read: 6 PIO words, data lands in data_buf/aux_buf. */
 static void ccw_read_ecc(IMX23NANDDriver *np, unsigned i, uint32_t page_total) {
-  imx23_dma_ccw_t *c = &np->ccw[i];
+  imx23_dma_ccw_t *c = &imx23_nand_ccw[i];
 
   c->bits    = IMX23_CCW_COMMAND_NO_XFER | IMX23_CCW_CHAIN |
                IMX23_CCW_WAIT4END | IMX23_CCW_SEMAPHORE |
@@ -202,13 +213,13 @@ static void ccw_read_ecc(IMX23NANDDriver *np, unsigned i, uint32_t page_total) {
                IMX23_GPMI_ECCCTRL_ECC_CMD_DECODE |
                IMX23_GPMI_ECCCTRL_BCH_PAGE;
   c->pio[3]  = page_total;                          /* ECCCOUNT            */
-  c->pio[4]  = (uint32_t)(uintptr_t)np->data_buf;   /* PAYLOAD             */
-  c->pio[5]  = (uint32_t)(uintptr_t)np->aux_buf;    /* AUXILIARY           */
+  c->pio[4]  = (uint32_t)(uintptr_t)imx23_nand_data_buf;   /* PAYLOAD             */
+  c->pio[5]  = (uint32_t)(uintptr_t)imx23_nand_aux_buf;    /* AUXILIARY           */
 }
 
 /* BCH page write: 6 PIO words, data taken from data_buf/aux_buf. */
 static void ccw_write_ecc(IMX23NANDDriver *np, unsigned i, uint32_t page_total) {
-  imx23_dma_ccw_t *c = &np->ccw[i];
+  imx23_dma_ccw_t *c = &imx23_nand_ccw[i];
 
   c->bits    = IMX23_CCW_COMMAND_NO_XFER | IMX23_CCW_CHAIN |
                IMX23_CCW_WAIT4END | IMX23_CCW_SEMAPHORE |
@@ -223,14 +234,14 @@ static void ccw_write_ecc(IMX23NANDDriver *np, unsigned i, uint32_t page_total) 
                IMX23_GPMI_ECCCTRL_ECC_CMD_ENCODE |
                IMX23_GPMI_ECCCTRL_BCH_PAGE;
   c->pio[3]  = page_total;                          /* ECCCOUNT            */
-  c->pio[4]  = (uint32_t)(uintptr_t)np->data_buf;   /* PAYLOAD             */
-  c->pio[5]  = (uint32_t)(uintptr_t)np->aux_buf;    /* AUXILIARY           */
+  c->pio[4]  = (uint32_t)(uintptr_t)imx23_nand_data_buf;   /* PAYLOAD             */
+  c->pio[5]  = (uint32_t)(uintptr_t)imx23_nand_aux_buf;    /* AUXILIARY           */
 }
 
 /* BCH off + wait for ready (3 PIO words). */
 static void ccw_bch_off_wait(IMX23NANDDriver *np, unsigned i,
                              uint32_t page_total) {
-  imx23_dma_ccw_t *c = &np->ccw[i];
+  imx23_dma_ccw_t *c = &imx23_nand_ccw[i];
 
   c->bits    = IMX23_CCW_COMMAND_NO_XFER | IMX23_CCW_CHAIN |
                IMX23_CCW_WAIT4READY | IMX23_CCW_WAIT4END |
@@ -246,8 +257,9 @@ static void ccw_bch_off_wait(IMX23NANDDriver *np, unsigned i,
 
 /* Chain terminator: IRQ + decrement semaphore, no chain. */
 static void ccw_end(IMX23NANDDriver *np, unsigned i) {
-  imx23_dma_ccw_t *c = &np->ccw[i];
+  imx23_dma_ccw_t *c = &imx23_nand_ccw[i];
 
+  (void)np;
   c->next    = 0U;
   c->bits    = IMX23_CCW_COMMAND_NO_XFER | IMX23_CCW_IRQ |
                IMX23_CCW_SEMAPHORE;
@@ -261,12 +273,12 @@ static int nand_run(IMX23NANDDriver *np, unsigned n) {
   unsigned i;
 
   for (i = 0U; i < n; i++) {
-    np->ccw[i].next = (i + 1U < n) ? (uint32_t)(uintptr_t)&np->ccw[i + 1U]
+    imx23_nand_ccw[i].next = (i + 1U < n) ? (uint32_t)(uintptr_t)&imx23_nand_ccw[i + 1U]
                                    : 0U;
   }
   imx23_dma_reset(IMX23_DMA_APBH, np->dma_ch);
   imx23_dma_irq_clear(IMX23_DMA_APBH, np->dma_ch);
-  imx23_dma_start_chain(IMX23_DMA_APBH, np->dma_ch, &np->ccw[0], n);
+  imx23_dma_start_chain(IMX23_DMA_APBH, np->dma_ch, &imx23_nand_ccw[0], n);
   if (!wait_sema(np, NAND_DMA_TIMEOUT_MS)) {
     np->fail_regs[0] = IMX23_REG(IMX23_DMA_CH_CMD(IMX23_DMA_APBH, np->dma_ch));
     np->fail_regs[1] = IMX23_REG(IMX23_DMA_CH_BAR(IMX23_DMA_APBH, np->dma_ch));
@@ -292,7 +304,11 @@ static int nand_send_cmd(IMX23NANDDriver *np, const uint8_t *bytes,
                    IMX23_GPMI_CTRL0_ADDR_INCREMENT |
                    IMX23_GPMI_CTRL0_XFER_COUNT(n);
 
-  ccw_cmd(np, 0U, ctrl0, bytes, n);
+  /* The DMA engine must only read .dma (non-cacheable) memory: stage the
+     command bytes into the scratch buffer first. */
+  osalDbgCheck(n <= sizeof(imx23_nand_cmd_buf));
+  memcpy(imx23_nand_cmd_buf, bytes, n);
+  ccw_cmd(np, 0U, ctrl0, imx23_nand_cmd_buf, n);
   ccw_wait_ready(np, 1U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WAITRDY |
                             IMX23_GPMI_CTRL0_ADDR_DATA);
   ccw_end(np, 2U);
@@ -439,22 +455,25 @@ static void bch_set_layout(IMX23NANDDriver *np) {
 
 /* READID: returns the number of ID bytes read (up to 8). */
 static int nand_read_id(IMX23NANDDriver *np, uint8_t *id) {
-  uint8_t cmd[2] = { IMX23_NAND_CMD_READID, 0x00U };
   uint32_t ctrl0 = ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_READ |
                    IMX23_GPMI_CTRL0_ADDR_DATA | IMX23_GPMI_CTRL0_XFER_COUNT(8U);
   int rc;
 
+  /* Command bytes go through the .dma scratch buffer (DMA must not read
+     cacheable stack memory). */
+  imx23_nand_cmd_buf[0] = IMX23_NAND_CMD_READID;
+  imx23_nand_cmd_buf[1] = 0x00U;
   ccw_cmd(np, 0U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                       IMX23_GPMI_CTRL0_ADDR_CLE |
                       IMX23_GPMI_CTRL0_ADDR_INCREMENT |
-                      IMX23_GPMI_CTRL0_XFER_COUNT(2U), cmd, 2U);
-  ccw_read_raw(np, 1U, ctrl0, np->data_buf, 8U);
+                      IMX23_GPMI_CTRL0_XFER_COUNT(2U), imx23_nand_cmd_buf, 2U);
+  ccw_read_raw(np, 1U, ctrl0, imx23_nand_data_buf, 8U);
   ccw_wait_ready(np, 2U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WAITRDY |
                             IMX23_GPMI_CTRL0_ADDR_DATA);
   ccw_end(np, 3U);
   rc = nand_run(np, 4U);
   if (rc == IMX23_NAND_OK) {
-    memcpy(id, np->data_buf, 8U);
+    memcpy(id, imx23_nand_data_buf, 8U);
   }
   return rc;
 }
@@ -560,7 +579,7 @@ int imx23_nand_scan(IMX23NANDDriver *np) {
       int corr;
 
       np->ready = true;
-      rc = imx23_nand_read_page(np, p0, np->data_buf, oob, &corr);
+      rc = imx23_nand_read_page(np, p0, imx23_nand_data_buf, oob, &corr);
       np->ready = false;
       if (rc != IMX23_NAND_OK && rc != IMX23_NAND_ERR_ECC) {
         return rc;
@@ -626,20 +645,20 @@ int imx23_nand_read_page(IMX23NANDDriver *np, uint32_t page,
   }
 
   naddr = nand_page_addr(np, page, addr);
-  np->cmd_buf[0] = IMX23_NAND_CMD_READ0;
-  memcpy(&np->cmd_buf[1], addr, naddr);
+  imx23_nand_cmd_buf[0] = IMX23_NAND_CMD_READ0;
+  memcpy(&imx23_nand_cmd_buf[1], addr, naddr);
   k = 1U + naddr;
-  np->cmd_buf[k] = IMX23_NAND_CMD_READ0_CONF;
+  imx23_nand_cmd_buf[k] = IMX23_NAND_CMD_READ0_CONF;
 
   ccw_wait_ready(np, 0U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WAITRDY |
                              IMX23_GPMI_CTRL0_ADDR_DATA);
   ccw_cmd(np, 1U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                      IMX23_GPMI_CTRL0_ADDR_CLE |
                      IMX23_GPMI_CTRL0_ADDR_INCREMENT |
-                     IMX23_GPMI_CTRL0_XFER_COUNT(k), np->cmd_buf, k);
+                     IMX23_GPMI_CTRL0_XFER_COUNT(k), imx23_nand_cmd_buf, k);
   ccw_cmd(np, 2U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                      IMX23_GPMI_CTRL0_ADDR_CLE |
-                     IMX23_GPMI_CTRL0_XFER_COUNT(1U), &np->cmd_buf[k], 1U);
+                     IMX23_GPMI_CTRL0_XFER_COUNT(1U), &imx23_nand_cmd_buf[k], 1U);
   ccw_wait_ready(np, 3U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WAITRDY |
                              IMX23_GPMI_CTRL0_ADDR_DATA);
   ccw_read_ecc(np, 4U, page_total);
@@ -655,7 +674,7 @@ int imx23_nand_read_page(IMX23NANDDriver *np, uint32_t page,
   }
 
   /* Per-chunk status bytes live right after the metadata in aux. */
-  status = &np->aux_buf[NAND_AUX_STATUS_OFF];
+  status = &imx23_nand_aux_buf[NAND_AUX_STATUS_OFF];
   for (unsigned i = 0U; i < g->ecc_chunks; i++) {
     if (status[i] == IMX23_BCH_STATUS_BLK_OK) {
       continue;
@@ -679,12 +698,12 @@ int imx23_nand_read_page(IMX23NANDDriver *np, uint32_t page,
   }
 
   if (data != NULL) {
-    memcpy(data, np->data_buf, g->page_size);
+    memcpy(data, imx23_nand_data_buf, g->page_size);
   }
   if (oob != NULL) {
     /* aux[0..oob): spare area; bytes at NAND_AUX_STATUS_OFF are the ECC
        status, not flash content. */
-    memcpy(oob, np->aux_buf, g->oob_size);
+    memcpy(oob, imx23_nand_aux_buf, g->oob_size);
   }
   if (corrected != NULL) {
     *corrected = failed ? (-1) : corr;
@@ -712,26 +731,26 @@ int imx23_nand_write_page(IMX23NANDDriver *np, uint32_t page,
   }
 
   if (data != NULL) {
-    memcpy(np->data_buf, data, g->page_size);
+    memcpy(imx23_nand_data_buf, data, g->page_size);
   }
   else {
-    memset(np->data_buf, 0xFFU, g->page_size);
+    memset(imx23_nand_data_buf, 0xFFU, g->page_size);
   }
-  memset(np->aux_buf, 0xFFU, g->oob_size);
+  memset(imx23_nand_aux_buf, 0xFFU, g->oob_size);
   if (oob != NULL) {
-    memcpy(np->aux_buf, oob, g->oob_size);
+    memcpy(imx23_nand_aux_buf, oob, g->oob_size);
   }
 
   naddr = nand_page_addr(np, page, addr);
-  np->cmd_buf[0] = IMX23_NAND_CMD_SEQIN;
-  memcpy(&np->cmd_buf[1], addr, naddr);
+  imx23_nand_cmd_buf[0] = IMX23_NAND_CMD_SEQIN;
+  memcpy(&imx23_nand_cmd_buf[1], addr, naddr);
   k = 1U + naddr;
-  np->cmd_buf[k] = IMX23_NAND_CMD_PAGEPROG;
+  imx23_nand_cmd_buf[k] = IMX23_NAND_CMD_PAGEPROG;
 
   ccw_cmd(np, 0U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                      IMX23_GPMI_CTRL0_ADDR_CLE |
                      IMX23_GPMI_CTRL0_ADDR_INCREMENT |
-                     IMX23_GPMI_CTRL0_XFER_COUNT(k), np->cmd_buf, k);
+                     IMX23_GPMI_CTRL0_XFER_COUNT(k), imx23_nand_cmd_buf, k);
   ccw_write_ecc(np, 1U, page_total);
   ccw_end(np, 2U);
 
@@ -747,7 +766,7 @@ int imx23_nand_write_page(IMX23NANDDriver *np, uint32_t page,
   ccw_bch_off_wait(np, 0U, page_total);
   ccw_cmd(np, 1U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                      IMX23_GPMI_CTRL0_ADDR_CLE |
-                     IMX23_GPMI_CTRL0_XFER_COUNT(1U), &np->cmd_buf[k], 1U);
+                     IMX23_GPMI_CTRL0_XFER_COUNT(1U), &imx23_nand_cmd_buf[k], 1U);
   ccw_wait_ready(np, 2U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WAITRDY |
                              IMX23_GPMI_CTRL0_ADDR_DATA);
   ccw_end(np, 3U);
@@ -758,21 +777,21 @@ int imx23_nand_write_page(IMX23NANDDriver *np, uint32_t page,
 
   /* Program status: 0x70 then read one byte; bit0 set = fail. */
   {
-    uint8_t st_cmd = IMX23_NAND_CMD_STATUS;
+    imx23_nand_cmd_buf[0] = IMX23_NAND_CMD_STATUS;
     uint32_t ctrl0 = ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_READ |
                      IMX23_GPMI_CTRL0_ADDR_DATA |
                      IMX23_GPMI_CTRL0_XFER_COUNT(1U);
 
     ccw_cmd(np, 0U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                        IMX23_GPMI_CTRL0_ADDR_CLE |
-                       IMX23_GPMI_CTRL0_XFER_COUNT(1U), &st_cmd, 1U);
-    ccw_read_raw(np, 1U, ctrl0, np->data_buf, 1U);
+                       IMX23_GPMI_CTRL0_XFER_COUNT(1U), imx23_nand_cmd_buf, 1U);
+    ccw_read_raw(np, 1U, ctrl0, imx23_nand_data_buf, 1U);
     ccw_end(np, 2U);
     rc = nand_run(np, 3U);
     if (rc != IMX23_NAND_OK) {
       return rc;
     }
-    if ((np->data_buf[0] & IMX23_NAND_STATUS_FAIL) != 0U) {
+    if ((imx23_nand_data_buf[0] & IMX23_NAND_STATUS_FAIL) != 0U) {
       return IMX23_NAND_ERR_PROG;
     }
   }
@@ -796,24 +815,24 @@ int imx23_nand_read_page_raw(IMX23NANDDriver *np, uint32_t page,
   }
 
   naddr = nand_page_addr(np, page, addr);
-  np->cmd_buf[0] = IMX23_NAND_CMD_READ0;
-  memcpy(&np->cmd_buf[1], addr, naddr);
+  imx23_nand_cmd_buf[0] = IMX23_NAND_CMD_READ0;
+  memcpy(&imx23_nand_cmd_buf[1], addr, naddr);
   k = 1U + naddr;
-  np->cmd_buf[k] = IMX23_NAND_CMD_READ0_CONF;
+  imx23_nand_cmd_buf[k] = IMX23_NAND_CMD_READ0_CONF;
 
   ccw_cmd(np, 0U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                      IMX23_GPMI_CTRL0_ADDR_CLE |
                      IMX23_GPMI_CTRL0_ADDR_INCREMENT |
-                     IMX23_GPMI_CTRL0_XFER_COUNT(k), np->cmd_buf, k);
+                     IMX23_GPMI_CTRL0_XFER_COUNT(k), imx23_nand_cmd_buf, k);
   ccw_cmd(np, 1U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                      IMX23_GPMI_CTRL0_ADDR_CLE |
-                     IMX23_GPMI_CTRL0_XFER_COUNT(1U), &np->cmd_buf[k], 1U);
+                     IMX23_GPMI_CTRL0_XFER_COUNT(1U), &imx23_nand_cmd_buf[k], 1U);
   ccw_wait_ready(np, 2U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WAITRDY |
                              IMX23_GPMI_CTRL0_ADDR_DATA);
   ccw_read_raw(np, 3U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_READ |
                        IMX23_GPMI_CTRL0_ADDR_DATA |
                        IMX23_GPMI_CTRL0_XFER_COUNT(page_total),
-               np->data_buf, page_total);
+               imx23_nand_data_buf, page_total);
   ccw_end(np, 4U);
 
   rc = nand_run(np, 5U);
@@ -821,10 +840,10 @@ int imx23_nand_read_page_raw(IMX23NANDDriver *np, uint32_t page,
     return rc;
   }
   if (data != NULL) {
-    memcpy(data, np->data_buf, g->page_size);
+    memcpy(data, imx23_nand_data_buf, g->page_size);
   }
   if (oob != NULL) {
-    memcpy(oob, &np->data_buf[g->page_size], g->oob_size);
+    memcpy(oob, &imx23_nand_data_buf[g->page_size], g->oob_size);
   }
   return IMX23_NAND_OK;
 }
@@ -847,35 +866,35 @@ int imx23_nand_write_page_raw(IMX23NANDDriver *np, uint32_t page,
   }
 
   if (data != NULL) {
-    memcpy(np->data_buf, data, g->page_size);
+    memcpy(imx23_nand_data_buf, data, g->page_size);
   }
   else {
-    memset(np->data_buf, 0xFFU, g->page_size);
+    memset(imx23_nand_data_buf, 0xFFU, g->page_size);
   }
   if (oob != NULL) {
-    memcpy(&np->data_buf[g->page_size], oob, g->oob_size);
+    memcpy(&imx23_nand_data_buf[g->page_size], oob, g->oob_size);
   }
   else {
-    memset(&np->data_buf[g->page_size], 0xFFU, g->oob_size);
+    memset(&imx23_nand_data_buf[g->page_size], 0xFFU, g->oob_size);
   }
 
   naddr = nand_page_addr(np, page, addr);
-  np->cmd_buf[0] = IMX23_NAND_CMD_SEQIN;
-  memcpy(&np->cmd_buf[1], addr, naddr);
+  imx23_nand_cmd_buf[0] = IMX23_NAND_CMD_SEQIN;
+  memcpy(&imx23_nand_cmd_buf[1], addr, naddr);
   k = 1U + naddr;
-  np->cmd_buf[k] = IMX23_NAND_CMD_PAGEPROG;
+  imx23_nand_cmd_buf[k] = IMX23_NAND_CMD_PAGEPROG;
 
   ccw_cmd(np, 0U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                      IMX23_GPMI_CTRL0_ADDR_CLE |
                      IMX23_GPMI_CTRL0_ADDR_INCREMENT |
-                     IMX23_GPMI_CTRL0_XFER_COUNT(k), np->cmd_buf, k);
+                     IMX23_GPMI_CTRL0_XFER_COUNT(k), imx23_nand_cmd_buf, k);
   ccw_write_raw(np, 1U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                         IMX23_GPMI_CTRL0_ADDR_DATA |
                         IMX23_GPMI_CTRL0_XFER_COUNT(page_total),
-                np->data_buf, page_total);
+                imx23_nand_data_buf, page_total);
   ccw_cmd(np, 2U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                      IMX23_GPMI_CTRL0_ADDR_CLE |
-                     IMX23_GPMI_CTRL0_XFER_COUNT(1U), &np->cmd_buf[k], 1U);
+                     IMX23_GPMI_CTRL0_XFER_COUNT(1U), &imx23_nand_cmd_buf[k], 1U);
   ccw_wait_ready(np, 3U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WAITRDY |
                              IMX23_GPMI_CTRL0_ADDR_DATA);
   ccw_end(np, 4U);
@@ -887,21 +906,21 @@ int imx23_nand_write_page_raw(IMX23NANDDriver *np, uint32_t page,
 
   /* Program status. */
   {
-    uint8_t st_cmd = IMX23_NAND_CMD_STATUS;
+    imx23_nand_cmd_buf[0] = IMX23_NAND_CMD_STATUS;
     uint32_t ctrl0 = ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_READ |
                      IMX23_GPMI_CTRL0_ADDR_DATA |
                      IMX23_GPMI_CTRL0_XFER_COUNT(1U);
 
     ccw_cmd(np, 0U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                        IMX23_GPMI_CTRL0_ADDR_CLE |
-                       IMX23_GPMI_CTRL0_XFER_COUNT(1U), &st_cmd, 1U);
-    ccw_read_raw(np, 1U, ctrl0, np->data_buf, 1U);
+                       IMX23_GPMI_CTRL0_XFER_COUNT(1U), imx23_nand_cmd_buf, 1U);
+    ccw_read_raw(np, 1U, ctrl0, imx23_nand_data_buf, 1U);
     ccw_end(np, 2U);
     rc = nand_run(np, 3U);
     if (rc != IMX23_NAND_OK) {
       return rc;
     }
-    if ((np->data_buf[0] & IMX23_NAND_STATUS_FAIL) != 0U) {
+    if ((imx23_nand_data_buf[0] & IMX23_NAND_STATUS_FAIL) != 0U) {
       return IMX23_NAND_ERR_PROG;
     }
   }
@@ -938,32 +957,32 @@ static int nand_read_raw_at(IMX23NANDDriver *np, uint32_t page, uint32_t col,
       naddr = 4U;
     }
   }
-  np->cmd_buf[0] = IMX23_NAND_CMD_READ0;
-  memcpy(&np->cmd_buf[1], addr, naddr);
-  np->cmd_buf[1U + naddr] = IMX23_NAND_CMD_READ0_CONF;
+  imx23_nand_cmd_buf[0] = IMX23_NAND_CMD_READ0;
+  memcpy(&imx23_nand_cmd_buf[1], addr, naddr);
+  imx23_nand_cmd_buf[1U + naddr] = IMX23_NAND_CMD_READ0_CONF;
 
   ccw_cmd(np, 0U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                      IMX23_GPMI_CTRL0_ADDR_CLE |
                      IMX23_GPMI_CTRL0_ADDR_INCREMENT |
                      IMX23_GPMI_CTRL0_XFER_COUNT(1U + naddr),
-          np->cmd_buf, 1U + naddr);
+          imx23_nand_cmd_buf, 1U + naddr);
   ccw_cmd(np, 1U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                      IMX23_GPMI_CTRL0_ADDR_CLE |
                      IMX23_GPMI_CTRL0_XFER_COUNT(1U),
-          &np->cmd_buf[1U + naddr], 1U);
+          &imx23_nand_cmd_buf[1U + naddr], 1U);
   ccw_wait_ready(np, 2U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WAITRDY |
                              IMX23_GPMI_CTRL0_ADDR_DATA);
   ccw_read_raw(np, 3U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_READ |
                        IMX23_GPMI_CTRL0_ADDR_DATA |
                        IMX23_GPMI_CTRL0_XFER_COUNT(n),
-               np->data_buf, n);
+               imx23_nand_data_buf, n);
   ccw_end(np, 4U);
 
   rc = nand_run(np, 5U);
   if (rc != IMX23_NAND_OK) {
     return rc;
   }
-  memcpy(buf, np->data_buf, n);
+  memcpy(buf, imx23_nand_data_buf, n);
   return IMX23_NAND_OK;
 }
 
@@ -997,18 +1016,18 @@ int imx23_nand_erase_block(IMX23NANDDriver *np, uint32_t block) {
   }
 
   naddr = nand_row_addr(np, block, addr);
-  np->cmd_buf[0] = IMX23_NAND_CMD_ERASE0;
-  memcpy(&np->cmd_buf[1], addr, naddr);
+  imx23_nand_cmd_buf[0] = IMX23_NAND_CMD_ERASE0;
+  memcpy(&imx23_nand_cmd_buf[1], addr, naddr);
   k = 1U + naddr;
-  np->cmd_buf[k] = IMX23_NAND_CMD_ERASE_CONF;
+  imx23_nand_cmd_buf[k] = IMX23_NAND_CMD_ERASE_CONF;
 
   ccw_cmd(np, 0U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                      IMX23_GPMI_CTRL0_ADDR_CLE |
                      IMX23_GPMI_CTRL0_ADDR_INCREMENT |
-                     IMX23_GPMI_CTRL0_XFER_COUNT(k), np->cmd_buf, k);
+                     IMX23_GPMI_CTRL0_XFER_COUNT(k), imx23_nand_cmd_buf, k);
   ccw_cmd(np, 1U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                      IMX23_GPMI_CTRL0_ADDR_CLE |
-                     IMX23_GPMI_CTRL0_XFER_COUNT(1U), &np->cmd_buf[k], 1U);
+                     IMX23_GPMI_CTRL0_XFER_COUNT(1U), &imx23_nand_cmd_buf[k], 1U);
   ccw_wait_ready(np, 2U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WAITRDY |
                              IMX23_GPMI_CTRL0_ADDR_DATA);
   ccw_end(np, 3U);
@@ -1020,21 +1039,21 @@ int imx23_nand_erase_block(IMX23NANDDriver *np, uint32_t block) {
 
   /* Erase status: 0x70 + read one byte; bit0 set = fail. */
   {
-    uint8_t st_cmd = IMX23_NAND_CMD_STATUS;
+    imx23_nand_cmd_buf[0] = IMX23_NAND_CMD_STATUS;
     uint32_t ctrl0 = ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_READ |
                      IMX23_GPMI_CTRL0_ADDR_DATA |
                      IMX23_GPMI_CTRL0_XFER_COUNT(1U);
 
     ccw_cmd(np, 0U, ctrl0_base(np) | IMX23_GPMI_CTRL0_CMD_MODE_WRITE |
                        IMX23_GPMI_CTRL0_ADDR_CLE |
-                       IMX23_GPMI_CTRL0_XFER_COUNT(1U), &st_cmd, 1U);
-    ccw_read_raw(np, 1U, ctrl0, np->data_buf, 1U);
+                       IMX23_GPMI_CTRL0_XFER_COUNT(1U), imx23_nand_cmd_buf, 1U);
+    ccw_read_raw(np, 1U, ctrl0, imx23_nand_data_buf, 1U);
     ccw_end(np, 2U);
     rc = nand_run(np, 3U);
     if (rc != IMX23_NAND_OK) {
       return rc;
     }
-    if ((np->data_buf[0] & IMX23_NAND_STATUS_FAIL) != 0U) {
+    if ((imx23_nand_data_buf[0] & IMX23_NAND_STATUS_FAIL) != 0U) {
       return IMX23_NAND_ERR_ERASE;
     }
   }
@@ -1100,7 +1119,7 @@ int imx23_nand_mark_bad(IMX23NANDDriver *np, uint32_t block) {
     }
     memset(oob, 0x00, np->geo.oob_size);
   }
-  rc = imx23_nand_read_page(np, p0, np->data_buf, oob, NULL);
+  rc = imx23_nand_read_page(np, p0, imx23_nand_data_buf, oob, NULL);
   if (rc != IMX23_NAND_OK && rc != IMX23_NAND_ERR_ECC) {
     return rc;
   }
@@ -1161,13 +1180,13 @@ int imx23_nand_scrub_block(IMX23NANDDriver *np, uint32_t block, bool full) {
     for (i = 0U; i + sizeof(uint32_t) <= page_total; i += sizeof(uint32_t)) {
       uint32_t word;
 
-      memcpy(&word, &np->data_buf[i], sizeof(word));
+      memcpy(&word, &imx23_nand_data_buf[i], sizeof(word));
       if (word != 0xFFFFFFFFU) {
         zeros += (uint32_t)__builtin_popcount(~word);
       }
     }
     for (; i < page_total; i++) {
-      zeros += (uint32_t)__builtin_popcount((~np->data_buf[i]) & 0xFFU);
+      zeros += (uint32_t)__builtin_popcount((~imx23_nand_data_buf[i]) & 0xFFU);
     }
     if (zeros > g->ecc_strength) {
       rc = imx23_nand_mark_bad(np, block);
@@ -1221,7 +1240,7 @@ int imx23_nand_pread(IMX23NANDDriver *np, uint32_t block, uint32_t off,
       uint32_t poff, avail;
 
       rc = imx23_nand_read_page(np, block * g->pages_per_block + p,
-                                np->data_buf, NULL, NULL);
+                                imx23_nand_data_buf, NULL, NULL);
       if (rc != IMX23_NAND_OK) {
         return rc;
       }
@@ -1230,7 +1249,7 @@ int imx23_nand_pread(IMX23NANDDriver *np, uint32_t block, uint32_t off,
       if (avail > len - done) {
         avail = len - done;
       }
-      memcpy(buf + done, &np->data_buf[poff], avail);
+      memcpy(buf + done, &imx23_nand_data_buf[poff], avail);
       done += avail;
     }
   }

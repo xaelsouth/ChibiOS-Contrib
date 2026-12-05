@@ -19,8 +19,16 @@
 Branches: `imx23` in both `ChibiOS` (master) and `ChibiOS-Contrib` (chibios-21.11.x).
 
 Boot model: the ROM "bootstream" (USB boot) does power + DRAM init, copies the
-`.bin` to `0x40000000` and jumps to it. `__early_init()` copies the 8 exception
-vectors into OCRAM at `0x0`, disables MMU/caches and clears the CP15 V bit.
+`.bin` to `0x40000000` and jumps to it. `__early_init()` copies 16 words into
+OCRAM at `0x0`: eight vector slots, seven handler addresses and one extra
+word. It clears the CP15 V bit, then enables an
+identity-mapped MMU and instruction/data caches by default. Use `MMU=0` for
+an uncached comparison build and `mmustat` on the shell to read the live CP15
+configuration. The `.dma` section is non-cacheable and limited to one
+1 MiB mapping; DMA buffers outside it require explicit cache maintenance.
+Unmapped regions fault, but address zero and stacks are not guarded. Data
+aborts are reported on the debug UART when available before a chip reset;
+the report is not retained across reset. Cache-on operation is experimental.
 
 ## Layout
 
@@ -72,8 +80,16 @@ For shell bring-up without the full display application, use
 Ethernet starts automatically except when booting from SD; USB starts
 automatically, and NAND is not mounted automatically. This builds
 `build/IMX23_EVK-shell/ch.sb` and exposes the built-in shell commands,
-`devmem`, `fbtest`, `lvgltest`, `touchstat`, and `adc`. `fbtest` displays vertical color
-bars; `lvgltest` starts the demo UI with CPU rendering, without PXP or touch.
+`devmem`, `fbtest`, `lvgltest`, `pxptest`, `touchstat`, and `adc`. `fbtest`
+displays vertical color bars; `lvgltest` starts the demo UI with CPU rendering,
+without PXP or touch. `pxptest` checks two 32x32 PXP RGB565-to-RGB888
+conversions against expected pixels in separate DMA-coherent buffers. It
+passed with MMU and caches enabled, including while LCDIF and the CPU-rendered
+LVGL UI were active. `lvgltest pxp` uses PXP for LVGL flushes and animates
+the slider to exercise partial updates; `lvglstat` reports flushes, frames,
+PXP jobs and errors. The test rendered correctly on the EVK with MMU and
+caches enabled. PXP flushes use DMA-coherent tiles because the hardware output
+is packed and its dimensions are in 8-pixel blocks.
 Use `adc touch` for a raw touch reading, or `lvgltest touch` to enable
 uncalibrated touch in the UI. `touchstat` reports
 touch sample counts and cumulative handler, flush, and touch timings in system
@@ -87,7 +103,10 @@ the LED rather than console messages for the heartbeat.
 
 On the tested panel, the i.MX23 LRADC touch driver reported press/release and
 plausible X/Y readings. The Y axis is inverted for that panel; touch coordinates
-still need calibration and may differ on other panels.
+still need calibration and may differ on other panels. With MMU and caches
+enabled, a stationary hold was detected reliably, but dragging produced repeated
+press/release transitions and the LVGL slider moved erratically. Touch is not
+yet reliable.
 
 For an initial ENC28J60 check in the shell-only EVK image, run `encprobe`.
 It resets the Ethernet chip and reads its status, revision and PHY link over
@@ -366,7 +385,9 @@ expected when it holds the ROM NCB, which is not BCH protected.
 last good block by default; blocks below 64 are refused), then programs and
 reads back one BCH page and one raw page, and erases it again. It passed on
 the K9LBG08 board.
-NAND shares LCD pins, so reset before probing if a display test was started.
+On the EVK, the 8-bit NAND uses GPMI D0-D7; the 24-bit LCD uses the
+GPMI D8-D13 pads for LCD D18-D23. The configured NAND and LCD pins do not
+overlap, but simultaneous operation still needs board validation.
 
 `nand markbad <block>` attempts to persist a bad-block mark and reports
 whether it was verified. `nand eraseall` skips known bad blocks.

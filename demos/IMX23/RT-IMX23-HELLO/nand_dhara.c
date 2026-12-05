@@ -29,7 +29,7 @@ static const struct dhara_nand chip = {
 };
 static IMX23NANDDriver *driver;
 static dhara_bindings_t binding;
-static uint8_t journal_page[PAGE_SIZE], copy_page[PAGE_SIZE];
+static uint8_t journal_page[PAGE_SIZE] IMX23_DMA_BUF, copy_page[PAGE_SIZE] IMX23_DMA_BUF;
 static int device_error;
 static MUTEX_DECL(nand_mutex);
 

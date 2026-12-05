@@ -172,6 +172,8 @@ typedef struct {
 
 /**
  * @brief   Initializes the pixel clock and the LCDIF in dotclock mode.
+ * @note    With caches enabled the framebuffer must be DMA-coherent for as
+ *          long as the LCDIF can read it.
  *
  * @param[in] t     panel timing
  * @param[in] fb    framebuffer address (XRGB8888, width*height*4 bytes,
@@ -190,6 +192,7 @@ void *mxs_lcdif_get_fb(void);
 
 /**
  * @brief   Points the LCDIF at a new framebuffer (takes effect next frame).
+ * @note    With caches enabled the framebuffer must be DMA-coherent.
  *
  * @notapi
  */

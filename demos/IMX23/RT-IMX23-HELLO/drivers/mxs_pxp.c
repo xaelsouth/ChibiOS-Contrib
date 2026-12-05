@@ -61,9 +61,13 @@ static bool pxp_irq_handler(void) {
   /* Acknowledge all IRQ sources. */
   MXS_PXP_REG(MXS_PXP_STAT_CLR) = stat & 0x7U;
 
-  if ((stat & MXS_PXP_STAT_IRQ) != 0U) {
+  if ((stat & (MXS_PXP_STAT_IRQ | MXS_PXP_STAT_AXI_READ_ERROR |
+               MXS_PXP_STAT_AXI_WRITE_ERROR)) != 0U) {
     osalSysLockFromISR();
-    osalThreadResumeI(&done_thread, MSG_OK);
+    osalThreadResumeI(&done_thread,
+                      (stat & (MXS_PXP_STAT_AXI_READ_ERROR |
+                               MXS_PXP_STAT_AXI_WRITE_ERROR)) != 0U ?
+                      MSG_RESET : MSG_OK);
     osalSysUnlockFromISR();
     if (done_cb != NULL) {
       done_cb();
@@ -174,6 +178,9 @@ msg_t mxs_pxp_run(const mxs_pxp_job_t *job, sysinterval_t timeout) {
                                    (ow << 12) | oh;
 
   /* GO. */
+#if defined(MXS_DISPLAY_HAVE_IMX23_PORT)
+  imx23_dma_barrier();
+#endif
   MXS_PXP_REG(MXS_PXP_CTRL) = ctrl;
 
   msg = osalThreadSuspendTimeoutS(&done_thread, timeout);

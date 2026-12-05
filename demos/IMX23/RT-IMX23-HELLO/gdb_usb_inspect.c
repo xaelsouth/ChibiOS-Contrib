@@ -28,7 +28,7 @@ static uint8_t initial[2U * PACKET_SIZE + 4U];
 static size_t initial_size;
 static uint8_t packet[PACKET_SIZE], previous[PACKET_SIZE], reply[PACKET_SIZE];
 static uint8_t frame[2U * PACKET_SIZE + 4U], scratch[PACKET_SIZE];
-static uint8_t rx[512U], tx[2U * PACKET_SIZE + 4U];
+static uint8_t rx[512U] USB_DMA_BUF, tx[2U * PACKET_SIZE + 4U] USB_DMA_BUF;
 static gdb_session_t session;
 static gdb_target_t target;
 static bool session_ok;
@@ -230,10 +230,11 @@ static bool write_code(void *arg, uint64_t address, const uint8_t *data,
   else {
     *(volatile uint16_t *)(uintptr_t)address = (uint16_t)value;
   }
-  __asm__ volatile ("mcr p15, 0, %0, c7, c10, 4\n\t"
-                    "mcr p15, 0, %0, c7, c5, 0\n\t"
-                    "b 1f\n\t"
-                    "1:" : : "r" (0) : "memory");
+  __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1\n\t"
+                    "mcr p15, 0, %1, c7, c10, 4\n\t"
+                    "mcr p15, 0, %1, c7, c5, 0\n\t"
+                    "mcr p15, 0, %1, c7, c5, 4"
+                    : : "r" ((uint32_t)address), "r" (0U) : "memory");
   return true;
 }
 

@@ -317,8 +317,24 @@ typedef struct {
 /*===========================================================================*/
 
 #define IMX23_REG(addr)         (*(volatile uint32_t *)(uintptr_t)(addr))
+
+/* Buffers a DMA master reads/writes. They live in the .dma linker section,
+   which the MMU maps non-cacheable (see imx23_mmu.c), keeping DMA coherent
+   without cache maintenance at the driver call sites. 64-byte alignment
+   matches the ci13xxx queue head alignment. */
+#define IMX23_DMA_BUF           __attribute__((section(".dma"), aligned(64)))
 #define IMX23_REG_SET(addr, v)  IMX23_REG((addr) + 4U)  = (uint32_t)(v)
 #define IMX23_REG_CLR(addr, v)  IMX23_REG((addr) + 8U)  = (uint32_t)(v)
+
+/* Order CPU accesses before handing buffers or descriptors to a DMA master.
+   This does not clean or invalidate cacheable memory. */
+static inline void imx23_dma_barrier(void) {
+#if defined(__arm__)
+  __asm__ volatile ("mcr p15, 0, %0, c7, c10, 4" : : "r" (0U) : "memory");
+#else
+  __asm__ volatile ("" : : : "memory");
+#endif
+}
 
 static inline void imx23_reset_block(uint32_t reg) {
   const uint32_t sftrst = 1U << 31;

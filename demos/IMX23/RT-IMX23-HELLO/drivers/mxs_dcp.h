@@ -127,11 +127,11 @@ typedef struct {
 } mxs_dcp_desc_t;
 
 typedef struct {
-  /* Driver state, all instance state lives here (single HW block). */
+  /* Driver state, all instance state lives here (single HW block).
+     NOTE: the DCP descriptor, bounce buffers and key buffer are DMA-shared
+     with the DCP AHB master; they live in file-scope .dma storage in
+     mxs_dcp.c (GCC does not allow section attributes on struct members). */
   semaphore_t       done;         /* signalled by the channel-0 IRQ       */
-  mxs_dcp_desc_t  desc __attribute__((aligned(64)));
-  uint8_t           bounce[MXS_DCP_CHUNK] __attribute__((aligned(64)));
-  uint8_t           keybuf[32U] __attribute__((aligned(16)));
   uint32_t          last_ch_stat;
 } MXSDCPDriver;
 

@@ -128,10 +128,6 @@ typedef struct {
   uint32_t          layout0;                    /**< BCH FLASH0LAYOUT0      */
   uint32_t          layout1;                    /**< BCH FLASH0LAYOUT1      */
   /* DMA resources (word aligned, in SDRAM via the global object). */
-  imx23_dma_ccw_t   ccw[8]  __attribute__((aligned(32)));
-  uint8_t           cmd_buf[8] __attribute__((aligned(32)));
-  uint8_t           data_buf[IMX23_NAND_MAX_PAGE_TOTAL] __attribute__((aligned(32)));
-  uint8_t           aux_buf[IMX23_NAND_MAX_AUX] __attribute__((aligned(32)));
 } IMX23NANDDriver;
 
 /*===========================================================================*/

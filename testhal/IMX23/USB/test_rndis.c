@@ -136,23 +136,23 @@ int main(void) {
   assert(rndis_resp_len == 0U);
 
   assert(usb_rndis_send(&dev, short_frame, sizeof(short_frame)));
-  assert(tx_size == 104U && get_le32(dev.tx_buf + 8) == 36U);
-  assert(memcmp(dev.tx_buf + 44U, short_frame, sizeof(short_frame)) == 0);
-  for (size_t i = 58U; i < 104U; i++) assert(dev.tx_buf[i] == 0U);
+  assert(tx_size == 104U && get_le32(rndis_tx_buf + 8) == 36U);
+  assert(memcmp(rndis_tx_buf + 44U, short_frame, sizeof(short_frame)) == 0);
+  for (size_t i = 58U; i < 104U; i++) assert(rndis_tx_buf[i] == 0U);
 
-  memcpy(dev.rx_buf, dev.tx_buf, 104U);
+  memcpy(rndis_rx_buf, rndis_tx_buf, 104U);
   ep1_out_state.rxcnt = 104U;
   ep1_out_cb(&driver, 1U);
   assert(received == 60U && memcmp(received_frame, short_frame, 14U) == 0);
-  put_le32(dev.rx_buf + 8, 0xffffffffU);
+  put_le32(rndis_rx_buf + 8, 0xffffffffU);
   received = 0U;
   ep1_out_cb(&driver, 1U);
   assert(received == 0U);
 
   ep1_in_cb(&driver, 1U);
   assert(usb_rndis_send(&dev, boundary_frame, sizeof(boundary_frame)));
-  assert(tx_size == 513U && get_le32(dev.tx_buf + 4) == 513U);
-  assert(dev.tx_buf[512] == 0U);
+  assert(tx_size == 513U && get_le32(rndis_tx_buf + 4) == 513U);
+  assert(rndis_tx_buf[512] == 0U);
 
   memset(msg, 0, sizeof(msg));
   put_le32(msg, RNDIS_RESET_MSG);

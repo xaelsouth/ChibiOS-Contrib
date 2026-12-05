@@ -30,12 +30,18 @@
 #include "mxs_pxp.h"
 #include "imx23_lradc.h"
 #include "imx23_lvgl.h"
+#include "syslog.h"
 
 /*===========================================================================*/
 /* Module local definitions.                                                 */
 /*===========================================================================*/
 
 #define LVGL_POLL_MS        5U      /* lv_timer_handler() period           */
+#define PXP_TILE_WIDTH      128U
+#define PXP_TILE_HEIGHT     16U
+
+static uint16_t pxp_src[PXP_TILE_WIDTH * PXP_TILE_HEIGHT] IMX23_DMA_BUF;
+static uint32_t pxp_dst[PXP_TILE_WIDTH * PXP_TILE_HEIGHT] IMX23_DMA_BUF;
 
 /*===========================================================================*/
 /* Module local functions.                                                   */
@@ -56,23 +62,52 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area,
   int32_t y = area->y1;
   uint32_t w = (uint32_t)(area->x2 - area->x1 + 1);
   uint32_t h = (uint32_t)(area->y2 - area->y1 + 1);
+  uint32_t src_stride = lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_RGB565) /
+                        sizeof(uint16_t);
   systime_t started = chVTGetSystemTimeX();
 
   if (lp->use_pxp) {
-    /* Hardware path: PXP mem2mem RGB565 -> XRGB8888 (RGB888) at offset. */
+    const uint16_t *src = (const uint16_t *)px_map;
+    uint32_t *dst = (uint32_t *)lp->lcd_fb + (uint32_t)y * lp->hor_res +
+                    (uint32_t)x;
     mxs_pxp_job_t job;
+    uint32_t tx, ty, row;
 
     memset(&job, 0, sizeof(job));
-    job.src     = px_map;
-    job.src_w   = w;
-    job.src_h   = h;
+    job.src     = pxp_src;
     job.src_fmt = MXS_PXP_S0_FMT_RGB565;
-    job.dst     = (uint32_t *)lp->lcd_fb + (uint32_t)y * lp->hor_res +
-                  (uint32_t)x;
-    job.dst_w   = w;
-    job.dst_h   = h;
+    job.dst     = pxp_dst;
     job.dst_fmt = MXS_PXP_OUT_FMT_RGB888;
-    (void)mxs_pxp_run(&job, TIME_MS2I(500));
+
+    /* PXP output is packed and dimensions are in 8-pixel blocks. */
+    for (ty = 0U; ty < h && lp->pxp_errors == 0U; ty += PXP_TILE_HEIGHT) {
+      uint32_t th = (h - ty < PXP_TILE_HEIGHT) ? h - ty : PXP_TILE_HEIGHT;
+      for (tx = 0U; tx < w; tx += PXP_TILE_WIDTH) {
+        uint32_t tw = (w - tx < PXP_TILE_WIDTH) ? w - tx : PXP_TILE_WIDTH;
+        uint32_t pw = (tw + 7U) & ~7U;
+        uint32_t ph = (th + 7U) & ~7U;
+        msg_t result;
+
+        memset(pxp_src, 0, pw * ph * sizeof(pxp_src[0]));
+        for (row = 0U; row < th; row++) {
+          memcpy(&pxp_src[row * pw], &src[(ty + row) * src_stride + tx],
+                 tw * sizeof(pxp_src[0]));
+        }
+        job.src_w = job.dst_w = pw;
+        job.src_h = job.dst_h = ph;
+        result = mxs_pxp_run(&job, TIME_MS2I(500));
+        if (result != MSG_OK) {
+          lp->pxp_errors++;
+          cli_syslog_printf(3U, "LVGL PXP flush failed: %d", (int)result);
+          break;
+        }
+        lp->pxp_jobs++;
+        for (row = 0U; row < th; row++) {
+          memcpy(&dst[(ty + row) * lp->hor_res + tx], &pxp_dst[row * pw],
+                 tw * sizeof(pxp_dst[0]));
+        }
+      }
+    }
   }
   else {
     /* CPU path: RGB565 -> XRGB8888 expansion blit. */
@@ -83,7 +118,7 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area,
 
     for (r = 0U; r < h; r++) {
       for (c = 0U; c < w; c++) {
-        uint16_t px = src[r * w + c];
+        uint16_t px = src[r * src_stride + c];
         dst[r * lp->hor_res + c] = 0xFF000000U |
           ((uint32_t)((px >> 11) & 0x1FU) << 19) |   /* R5 -> R8 */
           ((uint32_t)((px >> 5) & 0x3FU) << 10) |     /* G6 -> G8 */

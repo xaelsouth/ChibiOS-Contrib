@@ -124,6 +124,8 @@ void mxs_pxp_init(void);
 
 /**
  * @brief   Runs one PXP job synchronously (waits for the IRQ).
+ * @note    With caches enabled the source and destination must be
+ *          DMA-coherent and remain valid until the job completes.
  *
  * @param[in] job       job descriptor
  * @param[in] timeout   timeout

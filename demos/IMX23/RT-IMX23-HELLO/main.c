@@ -24,6 +24,8 @@
 #include "shell.h"
 
 #include "board.h"
+#include "imx23_mem.h"
+
 #include "imx23_clock.h"
 #include "mxs_audioout.h"
 #include "tlsf_bindings.h"
@@ -138,12 +140,32 @@ static void cmd_freq(BaseSequentialStream *chp, int argc, char *argv[]) {
   log_line("freq -> profile %u, CPU = " MHZ_FMT, p, MHZ_ARGS(hz));
 }
 
+static void cmd_mmustat(BaseSequentialStream *chp, int argc, char *argv[]) {
+  extern uint8_t __dma_start__[], __dma_end__[];
+  uint32_t control, ttbr, domains;
+
+  (void)argv;
+  if (argc != 0) {
+    chprintf(chp, "usage: mmustat\r\n");
+    return;
+  }
+  __asm__ volatile ("mrc p15, 0, %0, c1, c0, 0" : "=r" (control));
+  __asm__ volatile ("mrc p15, 0, %0, c2, c0, 0" : "=r" (ttbr));
+  __asm__ volatile ("mrc p15, 0, %0, c3, c0, 0" : "=r" (domains));
+  chprintf(chp, "MMU=%u D-cache=%u I-cache=%u CP15=%08lx TTBR=%08lx DACR=%08lx\r\n",
+           (unsigned)(control & 1U), (unsigned)((control >> 2) & 1U),
+           (unsigned)((control >> 12) & 1U), (unsigned long)control,
+           (unsigned long)ttbr, (unsigned long)domains);
+  chprintf(chp, "DMA=[%08lx,%08lx)\r\n", (unsigned long)(uintptr_t)__dma_start__,
+           (unsigned long)(uintptr_t)__dma_end__);
+}
+
 #if defined(BOARD_IMX23_EVK)
 /*
  * LCD framebuffer (XRGB8888) and test pattern.
  */
 static uint32_t lcd_fb[IMX23_LCD_WIDTH * IMX23_LCD_HEIGHT]
-    __attribute__((aligned(32)));
+    IMX23_DMA_BUF;   /* LCDIF + PXP DMA */
 static volatile uint32_t lcd_frames;
 
 static void lcd_vsync_cb(void) {
@@ -168,7 +190,7 @@ static const mxs_lcdif_timing_t lcd_timing = {
  * 40 lines). The flush callback blits through the PXP into lcd_fb.
  */
 static imx23_lvgl_t lvgl1;
-static uint16_t lvgl_draw_buf[IMX23_LCD_WIDTH * 40U];
+static uint16_t lvgl_draw_buf[IMX23_LCD_WIDTH * 40U] IMX23_DMA_BUF;
 
 
 static void btn_event_cb(lv_event_t *e) {
@@ -179,7 +201,7 @@ static void btn_event_cb(lv_event_t *e) {
   lv_label_set_text_fmt(label, "clicked %u times", count);
 }
 
-static void lvgl_ui_init(void) {
+static lv_obj_t *lvgl_ui_init(void) {
   lv_obj_t *scr = lv_screen_active();
   lv_obj_t *label, *btn, *btn_label, *slider;
 
@@ -211,6 +233,7 @@ static void lvgl_ui_init(void) {
   lv_obj_set_width(slider, 200);
   lv_obj_align(slider, LV_ALIGN_BOTTOM_MID, 0, -20);
   lv_slider_set_value(slider, 60, LV_ANIM_OFF);
+  return slider;
 }
 
 /*
@@ -241,6 +264,73 @@ static void lcd_power_on(void) {
 #if IMX23_HELLO_SHELL_ONLY
 static bool lcd_test_started;
 static bool lvgl_test_started;
+
+static uint16_t pxp_test_src[32U * 32U] IMX23_DMA_BUF;
+static uint32_t pxp_test_dst[32U * 32U] IMX23_DMA_BUF;
+
+static void cmd_pxptest(BaseSequentialStream *chp, int argc, char *argv[]) {
+  static const uint16_t src_colors[] = {
+    0x0000U, 0xF800U, 0x07E0U, 0x001FU,
+    0xFFE0U, 0xF81FU, 0x07FFU, 0xFFFFU
+  };
+  static const uint32_t dst_colors[] = {
+    0x000000U, 0xFF0000U, 0x00FF00U, 0x0000FFU,
+    0xFFFF00U, 0xFF00FFU, 0x00FFFFU, 0xFFFFFFU
+  };
+  mxs_pxp_job_t job;
+  unsigned pass, x, y;
+  msg_t result;
+
+  (void)argv;
+  if (argc != 0) {
+    chprintf(chp, "usage: pxptest\r\n");
+    return;
+  }
+  if (lvgl_test_started && lvgl1.use_pxp) {
+    chprintf(chp, "PXP is owned by LVGL; reset before pxptest\r\n");
+    return;
+  }
+
+  memset(&job, 0, sizeof(job));
+  job.src = pxp_test_src;
+  job.src_w = 32U;
+  job.src_h = 32U;
+  job.src_fmt = MXS_PXP_S0_FMT_RGB565;
+  job.dst = pxp_test_dst;
+  job.dst_w = 32U;
+  job.dst_h = 32U;
+  job.dst_fmt = MXS_PXP_OUT_FMT_RGB888;
+  mxs_pxp_init();
+
+  for (pass = 0U; pass < 2U; pass++) {
+    for (y = 0U; y < 32U; y++) {
+      for (x = 0U; x < 32U; x++) {
+        unsigned index = ((x / 4U) + (y / 4U) + pass) % 8U;
+        pxp_test_src[y * 32U + x] = src_colors[index];
+        pxp_test_dst[y * 32U + x] = 0x00555555U;
+      }
+    }
+
+    result = mxs_pxp_run(&job, TIME_MS2I(1000));
+    if (result != MSG_OK) {
+      chprintf(chp, "PXP pass %u failed: %d\r\n", pass + 1U, result);
+      return;
+    }
+    for (y = 0U; y < 32U; y++) {
+      for (x = 0U; x < 32U; x++) {
+        unsigned index = ((x / 4U) + (y / 4U) + pass) % 8U;
+        uint32_t actual = pxp_test_dst[y * 32U + x] & 0x00FFFFFFU;
+        if (actual != dst_colors[index]) {
+          chprintf(chp, "PXP pass %u mismatch at %u,%u: %06lx != %06lx\r\n",
+                   pass + 1U, x, y, (unsigned long)actual,
+                   (unsigned long)dst_colors[index]);
+          return;
+        }
+      }
+    }
+  }
+  chprintf(chp, "PXP RGB565 to RGB888: 2 passes, 2048 pixels OK\r\n");
+}
 
 static void cmd_fbtest(BaseSequentialStream *chp, int argc, char *argv[]) {
   static const uint32_t colors[] = {
@@ -275,6 +365,14 @@ static void cmd_fbtest(BaseSequentialStream *chp, int argc, char *argv[]) {
   chprintf(chp, "LCD color bars enabled\r\n");
 }
 
+static void lvgl_test_animate(lv_timer_t *timer) {
+  static int32_t value;
+  lv_obj_t *slider = (lv_obj_t *)lv_timer_get_user_data(timer);
+
+  value = (value + 5) % 105;
+  lv_slider_set_value(slider, value, LV_ANIM_OFF);
+}
+
 static void cmd_lvgltest(BaseSequentialStream *chp, int argc, char *argv[]) {
   static const imx23_lradc_ts_t ts = {
     .x_sense = BOARD_TOUCH_X_SENSE,
@@ -284,9 +382,11 @@ static void cmd_lvgltest(BaseSequentialStream *chp, int argc, char *argv[]) {
     .invert_y = BOARD_TOUCH_INVERT_Y,
   };
   bool touch = (argc == 1) && (strcmp(argv[0], "touch") == 0);
+  bool pxp = (argc == 1) && (strcmp(argv[0], "pxp") == 0);
+  lv_obj_t *slider;
 
-  if ((argc != 0) && !touch) {
-    chprintf(chp, "usage: lvgltest [touch]\r\n");
+  if ((argc != 0) && !touch && !pxp) {
+    chprintf(chp, "usage: lvgltest [touch|pxp]\r\n");
     return;
   }
 
@@ -297,18 +397,37 @@ static void cmd_lvgltest(BaseSequentialStream *chp, int argc, char *argv[]) {
 
   lcd_power_on();
   imx23_lvgl_init(&lvgl1, &lcd_timing, lcd_fb, lvgl_draw_buf,
-                  IMX23_LCD_WIDTH * 40U, false);
+                  IMX23_LCD_WIDTH * 40U, pxp);
   palSetPad(BOARD_BACKLIGHT_PORT, BOARD_BACKLIGHT_PAD);
   palSetPadMode(BOARD_BACKLIGHT_PORT, BOARD_BACKLIGHT_PAD,
                 PAL_MODE_OUTPUT_PUSHPULL);
-  lvgl_ui_init();
+  slider = lvgl_ui_init();
+  if (pxp) {
+    lv_timer_create(lvgl_test_animate, 150U, slider);
+  }
   if (touch) {
     imx23_lvgl_add_touch(&lvgl1, &ts);
   }
   lvgl_test_started = true;
   imx23_lvgl_start(&lvgl1);
-  chprintf(chp, "LVGL started with CPU rendering%s\r\n",
-           touch ? " and uncalibrated touch" : "");
+  chprintf(chp, "LVGL started with %s rendering%s\r\n",
+           pxp ? "PXP" : "CPU", touch ? " and uncalibrated touch" : "");
+}
+
+static void cmd_lvglstat(BaseSequentialStream *chp, int argc, char *argv[]) {
+  (void)argv;
+  if (argc != 0) {
+    chprintf(chp, "usage: lvglstat\r\n");
+  }
+  else if (!lvgl_test_started) {
+    chprintf(chp, "start lvgltest first\r\n");
+  }
+  else {
+    chprintf(chp, "LVGL %s: flushes=%lu frames=%lu PXP jobs=%lu errors=%lu\r\n",
+             lvgl1.use_pxp ? "PXP" : "CPU", (unsigned long)lvgl1.flushes,
+             (unsigned long)lvgl1.rendered_frames, (unsigned long)lvgl1.pxp_jobs,
+             (unsigned long)lvgl1.pxp_errors);
+  }
 }
 
 static void cmd_touchstat(BaseSequentialStream *chp, int argc, char *argv[]) {
@@ -355,6 +474,11 @@ static void cmd_pxp(BaseSequentialStream *chp, int argc, char *argv[]) {
   msg_t msg;
 
   (void)argc; (void)argv;
+
+  if (lvgl1.use_pxp) {
+    chprintf(chp, "PXP is owned by LVGL\r\n");
+    return;
+  }
 
   memset(&job, 0, sizeof(job));
   job.src     = &lcd_fb[0];
@@ -458,7 +582,7 @@ static void cmd_keypad(BaseSequentialStream *chp, int argc, char *argv[]) {
 #define TONE_RATE_HZ    44100U
 #define TONE_BUF_FRAMES 2048U
 
-static int16_t tone_buf[TONE_BUF_FRAMES * 2U];
+static int16_t tone_buf[TONE_BUF_FRAMES * 2U] IMX23_DMA_BUF;
 
 /* 256-entry sine table, amplitude 127. */
 static const int8_t sine_tab[256] = {
@@ -579,7 +703,7 @@ static void cmd_mac(BaseSequentialStream *chp, int argc, char *argv[]) {
 #endif
 
 static bool nand_ready;
-static imx23_romboot_t romboot;
+static imx23_romboot_t romboot IMX23_DMA_BUF;   /* page_buf is DMA-shared */
 
 /* Lazily initialize the GPMI NAND (the BBT scan takes a moment). */
 static int nand_ensure(void) {
@@ -1520,6 +1644,7 @@ static void cmd_reset(BaseSequentialStream *chp, int argc, char *argv[]);
 
 static const ShellCommand commands[] = {
   { "devmem", cli_cmd_devmem },
+  { "mmustat", cmd_mmustat },
   { "reboot", cmd_reboot },
   { "reset", cmd_reset },
   CLI_SYSLOG_SHELL_CMD
@@ -1541,6 +1666,8 @@ static const ShellCommand commands[] = {
 #endif
   { "fbtest", cmd_fbtest },
   { "lvgltest", cmd_lvgltest },
+  { "lvglstat", cmd_lvglstat },
+  { "pxptest", cmd_pxptest },
   { "touchstat", cmd_touchstat },
   { "adc", cmd_adc },
 #if defined(NAND_DHARA) && defined(BOARD_ENC28J60)
@@ -1867,7 +1994,7 @@ int main(void) {
                    BOARD_BACKLIGHT_PWM_PERIOD / 2U);   /* 50% */
   log_line("LCD up: %ux%u @ %lu Hz pixclk", IMX23_LCD_WIDTH, IMX23_LCD_HEIGHT,
            (unsigned long)IMX23_LCD_PIXCLK_HZ);
-  lvgl_ui_init();
+  (void)lvgl_ui_init();
   imx23_lvgl_start(&lvgl1);
   log_line("LVGL %d.%d.%d started, flushes via PXP",
            LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH);
