@@ -104,6 +104,10 @@ DRESULT disk_ioctl(BYTE drive, BYTE cmd, void *buffer) {
     if (buffer == NULL) return RES_PARERR;
     *(DWORD *)buffer = 1U;
     return RES_OK;
+#if defined(CTRL_TRIM)
+  case CTRL_TRIM:
+    return RES_OK;      /* RAMdisk needs no deallocation hint */
+#endif
   default:
     return RES_PARERR;
   }

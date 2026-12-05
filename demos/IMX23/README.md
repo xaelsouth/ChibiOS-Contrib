@@ -102,7 +102,7 @@ the USB device port. Use `usbnet` to check its status. Configure the host side a
 prefers USB when its link is up and falls back to Ethernet when available.
 The `ifconfig`, `arp`, `ping`, and `tftp get`
 commands work with either interface. RNDIS enumeration and traffic are not yet
-production-qualified on the i.MX23. USB mass storage is not implemented.
+production-qualified on the i.MX23.
 On the EVK, Linux RNDIS enumeration and ping in both directions have been
 tested alongside ENC28J60. A 4 MiB TFTP download over RNDIS also matched its
 host SHA-256. The host RNDIS MAC is `02:00:00:00:00:01`,
@@ -151,6 +151,21 @@ reader was released and the controller's non-control endpoint status cleared;
 serial echo and RNDIS ping worked after reconfiguration. A USB bus reset also
 released a blocked serial reader and networking reconnected. Physical
 disconnect and USB suspend/resume have not yet been validated.
+
+For experimental mass storage instead of USB serial, set
+`USB_RNDIS_USE_MSC` to `TRUE` in `cfg/halconf.h`, or build the shell-only EVK
+with `USB_MSC=1`. RNDIS remains available. The device exports a freshly
+formatted 16 MiB RAM disk and, if its existing Dhara map opens successfully,
+the NAND data volume. It never formats NAND automatically.
+
+The host owns both disks while they are exported; local filesystem, TFTP and
+raw NAND commands are blocked. Eject both drives on the host before running
+`usbmsc stop` on the board to return the disks to the local shell. Reboot to
+export them again. Do not disconnect or reset while the host is writing; FAT
+and the NAND power-loss behavior are not transactional or qualified.
+`reboot` performs a chip reset and boots from the selected boot source; it
+requires USB drives to be ejected and stopped first. The `reset` command
+does not perform an in-place restart because that is not yet supported.
 
 The experimental `encnet` command starts lwIP on that same PIO path with
 192.168.200.2/24 if it has not already started; `ifconfig`, `arp`, and `ping` use the shared network shell
@@ -366,6 +381,8 @@ The EVK shell uses FatFs over Dhara for a disposable NAND volume. Extract
 the archive is pinned to commit `0e083ded62b911dc1eca1ee99176342541af95c5`.
 FatFs must also be extracted as described above. The default EVK shell build
 enables this integration; use `NAND_DHARA=0` to omit it.
+The host `testhal/IMX23/NAND` test target also runs the Dhara tests and
+requires the extracted Dhara, FatFs and LittleFS sources.
 
 The test volume occupies physical blocks 8128–8191, overlapping any earlier
 volume there. `dhara format yes` erases good blocks in that range and creates

@@ -24,6 +24,9 @@
 
 #include "hal.h"
 #include "usb_rndis.h"
+#if USB_RNDIS_USE_MSC
+#include "usb_msc.h"
+#endif
 
 #include <string.h>
 
@@ -38,7 +41,9 @@
 #define EP_INTR                 2U          /* CDC notification IN          */
 #if USB_RNDIS_USE_SERIAL
 #define EP_SERIAL_BULK          3U
+#if !USB_RNDIS_USE_MSC
 #define EP_SERIAL_INTR          4U
+#endif
 #endif
 
 #define RNDIS_DATA_HDR_LEN      44U
@@ -57,7 +62,10 @@ static usb_rndis_t *rndis;      /* single instance (one USB device)       */
 static USBInEndpointState  ep1_in_state, ep2_in_state;
 static USBOutEndpointState ep1_out_state;
 #if USB_RNDIS_USE_SERIAL
-static USBInEndpointState ep3_in_state, ep4_in_state;
+static USBInEndpointState ep3_in_state;
+#if !USB_RNDIS_USE_MSC
+static USBInEndpointState ep4_in_state;
+#endif
 static USBOutEndpointState ep3_out_state;
 static SerialUSBDriver serial_usb;
 static SerialUSBConfig serial_usb_cfg;
@@ -84,7 +92,7 @@ static uint32_t rndis_resp_len;
 static const uint8_t device_desc_data[] = {
   0x12, USB_DESCRIPTOR_DEVICE,
   0x00, 0x02,                     /* bcdUSB 2.0                       */
-#if USB_RNDIS_USE_SERIAL
+#if USB_RNDIS_USE_SERIAL || USB_RNDIS_USE_MSC
   0xEF, 0x02, 0x01,              /* Composite device with IADs.      */
 #else
   0x02, 0x00, 0x00,              /* CDC device.                      */
@@ -97,13 +105,14 @@ static const uint8_t device_desc_data[] = {
   0x01                            /* bNumConfigurations               */
 };
 
-/* Configuration: CDC control iface (with functional headers + intr EP2)
-   + CDC data iface (bulk EP1 IN + OUT). */
+/* RNDIS plus either CDC ACM serial or mass storage. */
 static const uint8_t config_desc_data[] = {
   /* Configuration descriptor. */
   0x09, USB_DESCRIPTOR_CONFIGURATION,
 #if USB_RNDIS_USE_SERIAL
   141U, 0x00, 0x04,              /* Total length, interfaces.        */
+#elif USB_RNDIS_USE_MSC
+  98U, 0x00, 0x03,
 #else
   67U, 0x00, 0x02,
 #endif
@@ -112,7 +121,7 @@ static const uint8_t config_desc_data[] = {
   0xC0,                           /* bmAttributes: self powered       */
   0x32,                           /* bMaxPower = 100mA                */
 
-#if USB_RNDIS_USE_SERIAL
+#if USB_RNDIS_USE_SERIAL || USB_RNDIS_USE_MSC
   0x08, 0x0B, 0x00, 0x02, 0x02, 0x02, 0xFF, 0x00,
 #endif
   /* Interface 0: CDC control. */
@@ -160,6 +169,18 @@ static const uint8_t config_desc_data[] = {
   0x09, USB_DESCRIPTOR_INTERFACE, 0x03, 0x00, 0x02, 0x0A, 0x00, 0x00, 0x00,
   0x07, USB_DESCRIPTOR_ENDPOINT, 0x83, 0x02, 0x00, 0x02, 0x00,
   0x07, USB_DESCRIPTOR_ENDPOINT, 0x03, 0x02, 0x00, 0x02, 0x00,
+#endif
+#if USB_RNDIS_USE_MSC
+  /* Mass storage interface: SCSI, bulk-only transport, EP4 IN + OUT. */
+  0x09, USB_DESCRIPTOR_INTERFACE,
+  USB_RNDIS_MSC_IFACE, 0x00,
+  0x02,                           /* 2 endpoints                      */
+  0x08, 0x06, 0x50,               /* MSC, SCSI, BOT                   */
+  0x00,
+  0x07, USB_DESCRIPTOR_ENDPOINT,
+  0x80U | USB_RNDIS_MSC_EP, 0x02, 0x00, 0x02, 0x00,  /* EP4 IN bulk 512 */
+  0x07, USB_DESCRIPTOR_ENDPOINT,
+  USB_RNDIS_MSC_EP, 0x02, 0x00, 0x02, 0x00,          /* EP4 OUT bulk 512 */
 #endif
 };
 
@@ -427,6 +448,11 @@ static bool requests_hook(USBDriver *usbp) {
     return false;
   }
 #endif
+#if USB_RNDIS_USE_MSC
+  if (usbp->setup[4] == USB_RNDIS_MSC_IFACE) {
+    return usb_msc_requests_hook(usbp);
+  }
+#endif
   if (usbp->setup[4] != 0U) return false;
 
   switch (req) {
@@ -553,6 +579,7 @@ static const USBEndpointConfig serial_ep3_cfg = {
   .ep_buffers = 1U
 };
 
+#if !USB_RNDIS_USE_MSC
 static const USBEndpointConfig serial_ep4_cfg = {
   .ep_mode = USB_EP_MODE_TYPE_INTR,
   .in_cb = sduInterruptTransmitted,
@@ -560,6 +587,7 @@ static const USBEndpointConfig serial_ep4_cfg = {
   .in_state = &ep4_in_state,
   .ep_buffers = 1U
 };
+#endif
 
 static void sof_cb(USBDriver *usbp) {
   (void)usbp;
@@ -578,9 +606,14 @@ static void event_cb(USBDriver *usbp, usbevent_t event) {
     usbInitEndpointI(usbp, EP_INTR, &rndis_ep2_cfg);
 #if USB_RNDIS_USE_SERIAL
     usbInitEndpointI(usbp, EP_SERIAL_BULK, &serial_ep3_cfg);
+#if !USB_RNDIS_USE_MSC
     usbInitEndpointI(usbp, EP_SERIAL_INTR, &serial_ep4_cfg);
+#endif
     if (serial_exclusive) serial_reconfigured = true;
     else sduConfigureHookI(&serial_usb);
+#endif
+#if USB_RNDIS_USE_MSC
+    usb_msc_event(usbp, event);
 #endif
     rndis->configured = true;
     /* Start listening on the bulk OUT endpoint. */
@@ -589,6 +622,11 @@ static void event_cb(USBDriver *usbp, usbevent_t event) {
     break;
   case USB_EVENT_UNCONFIGURED:
   case USB_EVENT_RESET:
+#if USB_RNDIS_USE_MSC
+    osalSysLockFromISR();
+    usb_msc_event(usbp, event);
+    osalSysUnlockFromISR();
+#endif
 #if USB_RNDIS_USE_SERIAL
     serial_epoch++;
     serial_bus_epoch++;
@@ -654,6 +692,15 @@ bool usb_rndis_start(usb_rndis_t *rp) {
 #endif
     return false;
   }
+#if USB_RNDIS_USE_MSC
+  if (!usb_msc_start(rp->usbp)) {
+    usbStop(rp->usbp);
+#if USB_RNDIS_USE_SERIAL
+    sduStop(&serial_usb);
+#endif
+    return false;
+  }
+#endif
   usbConnectBus(rp->usbp);
   return true;
 }

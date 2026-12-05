@@ -31,6 +31,7 @@ static IMX23NANDDriver *driver;
 static dhara_bindings_t binding;
 static uint8_t journal_page[PAGE_SIZE], copy_page[PAGE_SIZE];
 static int device_error;
+static MUTEX_DECL(nand_mutex);
 
 static bool supported(const IMX23NANDDriver *nand) {
   static const uint8_t id[] = {0xecU, 0xd7U, 0xd5U, 0x29U, 0x38U, 0x41U};
@@ -155,6 +156,10 @@ bool nand_dhara_ready(void) {
 
 dhara_bindings_t *nand_dhara_binding(void) {
   return &binding;
+}
+
+mutex_t *nand_dhara_mutex(void) {
+  return &nand_mutex;
 }
 
 int nand_dhara_sync(void) {

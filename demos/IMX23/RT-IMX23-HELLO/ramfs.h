@@ -22,6 +22,10 @@
 void ramfs_cmd(BaseSequentialStream *chp, int argc, char *argv[]);
 void ramfs_cmd_tftp(BaseSequentialStream *chp, int argc, char *argv[]);
 bool ramfs_ensure(BaseSequentialStream *chp);
+/* Start the RamDisk block device without touching the filesystem on it
+   (used to expose the RAMdisk as a USB mass storage LUN at boot). */
+bool ramfs_block_start(void);
+bool ramfs_prepare_export(BaseSequentialStream *chp);
 void ramfs_sha256sum(BaseSequentialStream *chp, const char *path,
                      const char *display_name);
 

@@ -8,6 +8,8 @@
 
 typedef uint32_t systime_t;
 typedef struct BaseSequentialStream BaseSequentialStream;
+typedef struct ch_mutex { int _unused; } mutex_t;
+#define MUTEX_DECL(name) mutex_t name = { 0 }
 #define CH_CFG_ST_FREQUENCY 1000U
 #define osalDbgCheck(c) assert(c)
 #define osalDbgAssert(c, msg) assert(c)
@@ -18,6 +20,8 @@ typedef struct BaseSequentialStream BaseSequentialStream;
 systime_t chVTGetSystemTimeX(void);
 void *chHeapAlloc(void *heap, size_t size);
 void chHeapFree(void *p);
+void chMtxLock(mutex_t *mutex);
+void chMtxUnlock(mutex_t *mutex);
 size_t streamWrite(BaseSequentialStream *stream, const uint8_t *data,
                    size_t size);
 void imx23_iomux_set_pad(uint32_t bank, uint32_t pin, uint32_t function,

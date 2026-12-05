@@ -153,6 +153,7 @@ CSRC = $(ALLCSRC) \
        lwip_start.c \
        ramfs.c \
        fatfs_ramdisk.c \
+       usb_msc_luns.c \
        settings.c \
        $(CHIBIOS_CONTRIB)/os/various/ramdisk.c
 
@@ -275,6 +276,9 @@ CPPWARN = -Wall -Wextra -Wundef
 # mbedTLS config for the RAM filesystem SHA-256 command.
 UDEFS = -DSHELL_CMD_TEST_ENABLED=FALSE -DUSE_TLSF_HEAP=1 -DMBEDTLS_CONFIG_FILE=\"cfg/mbedtls_config.h\"
 UDEFS += -DIMX23_HELLO_SHELL_ONLY=$(SHELL_ONLY)
+ifeq ($(USB_MSC),1)
+UDEFS += -DUSB_RNDIS_USE_MSC=TRUE
+endif
 ifeq ($(NAND_DHARA),1)
 UDEFS += -DNAND_DHARA=1 -DTELNETD_STACKSIZE=8192U
 endif

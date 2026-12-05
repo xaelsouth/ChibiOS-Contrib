@@ -59,6 +59,19 @@ DRESULT dhara_fatfs_ioctl(dhara_bindings_t *binding, BYTE cmd, void *buffer) {
     if (buffer == NULL) return RES_PARERR;
     *(DWORD *)buffer = 1U;
     return RES_OK;
+#if defined(CTRL_TRIM)
+  case CTRL_TRIM: {
+    /* FatFs supplies the first and last sector, both inclusive. */
+    const LBA_t *range = (const LBA_t *)buffer;
+    if (buffer == NULL || range[0] > range[1] ||
+        range[1] >= binding->sector_count) {
+      return RES_PARERR;
+    }
+    return dhara_bindings_trim(binding, (uint32_t)range[0],
+                               (uint32_t)(range[1] - range[0] + 1U)) == 0 ?
+           RES_OK : RES_ERROR;
+  }
+#endif
   default:
     return RES_PARERR;
   }

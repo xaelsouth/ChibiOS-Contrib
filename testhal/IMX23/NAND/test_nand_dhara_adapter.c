@@ -8,6 +8,7 @@
 
 #include "../../../demos/IMX23/RT-IMX23-HELLO/nand_dhara.c"
 #include "../../../demos/IMX23/RT-IMX23-HELLO/fatfs_ramdisk.c"
+#include "../../../demos/IMX23/RT-IMX23-HELLO/usb_msc_luns.c"
 #include "dhara_littlefs.h"
 #include "fatfs_shell.h"
 
@@ -28,6 +29,15 @@ static int fail_read_page = -1;
 static uint8_t content[PAGE_SIZE * 3U + 127U], result[sizeof(content)];
 static char output[4096];
 static size_t output_len;
+
+void chMtxLock(mutex_t *m) { (void)m; }
+void chMtxUnlock(mutex_t *m) { (void)m; }
+bool ramfs_block_start(void) { return true; }
+bool ramfs_prepare_export(BaseSequentialStream *chp) { (void)chp; return true; }
+void usb_msc_init(usb_msc_t *m, const usb_msc_lun_t *l, uint32_t n) {
+  (void)m; (void)l; (void)n;
+}
+void usb_msc_attach(usb_msc_t *m) { (void)m; }
 
 void *chHeapAlloc(void *heap, size_t size) {
   (void)heap;
@@ -241,6 +251,42 @@ int main(void) {
   assert(disk_read(1, result, NAND_DHARA_SECTOR_COUNT, 1U) == RES_PARERR);
   assert(disk_write(1, content, NAND_DHARA_SECTOR_COUNT - 1U, 2U) ==
          RES_PARERR);
+  msc_owned = true;
+  memset(content, 0x37, PAGE_SIZE);
+  memset(content + PAGE_SIZE, 0x83, PAGE_SIZE);
+  assert(nand_lun_write(NULL, 16U, content, 16U) == 0);
+  assert(nand_lun_read(NULL, 16U, result, 16U) == 0);
+  assert(memcmp(content, result, PAGE_SIZE * 2U) == 0);
+  memset(content + 512U, 0x5a, 512U);
+  assert(nand_lun_write(NULL, 17U, content + 512U, 1U) == 0);
+  assert(nand_lun_read(NULL, 16U, result, 16U) == 0);
+  assert(memcmp(content, result, PAGE_SIZE * 2U) == 0);
+  memset(content + PAGE_SIZE - 512U, 0x9c, 1024U);
+  assert(nand_lun_write(NULL, 23U, content + PAGE_SIZE - 512U, 2U) == 0);
+  assert(nand_lun_read(NULL, 16U, result, 16U) == 0);
+  assert(memcmp(content, result, PAGE_SIZE * 2U) == 0);
+  assert(nand_lun_write(NULL, NAND_DHARA_SECTOR_COUNT * 8U - 1U,
+                        content, 2U) != 0);
+  memset(content, 0x41, PAGE_SIZE);
+  assert(dhara_bindings_write(&binding, 2U, content, 1U) == 0);
+  assert(nand_lun_read(NULL, 16U, result, 8U) == 0);
+  assert(memcmp(content, result, PAGE_SIZE) == 0);
+  assert(ram_lun_write(&ramfs_disk, 32767U, content, 1U) == 0);
+  assert(ram_lun_read(&ramfs_disk, 32767U, result, 1U) == 0);
+  assert(memcmp(content, result, 512U) == 0);
+  assert(ram_lun_sync(&ramfs_disk) == 0);
+  assert(usb_msc_luns_stop());
+  assert(!ram_lun_ready(&ramfs_disk) && !nand_lun_ready(NULL));
+  assert(ram_lun_write(&ramfs_disk, 32767U, content, 1U) != 0);
+  assert(nand_dhara_open(&stream, &nand, false) == 0);
+  LBA_t trim_range[2] = {2U, 2U};
+  assert(dhara_fatfs_ioctl(&binding, CTRL_TRIM, trim_range) == RES_OK);
+  assert(dhara_bindings_read(&binding, 3U, result, 1U) == 0);
+  assert(memcmp(result, content + PAGE_SIZE, PAGE_SIZE) == 0);
+  trim_range[1] = 1U;
+  assert(dhara_fatfs_ioctl(&binding, CTRL_TRIM, trim_range) == RES_PARERR);
+  trim_range[1] = NAND_DHARA_SECTOR_COUNT;
+  assert(dhara_fatfs_ioctl(&binding, CTRL_TRIM, trim_range) == RES_PARERR);
   assert(f_mkfs("1:", &options, format_buffer, sizeof(format_buffer)) == FR_OK);
   assert(f_mount(&nand_fs, "1:", 1U) == FR_OK);
   test_shell();

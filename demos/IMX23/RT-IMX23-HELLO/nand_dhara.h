@@ -22,6 +22,9 @@ int nand_dhara_open(BaseSequentialStream *chp, IMX23NANDDriver *nand,
                          bool format);
 bool nand_dhara_ready(void);
 dhara_bindings_t *nand_dhara_binding(void);
+/* Serializes all access to the dhara binding (FatFs shell commands and the
+   USB mass storage LUN share it). */
+mutex_t *nand_dhara_mutex(void);
 int nand_dhara_sync(void);
 void nand_dhara_close(void);
 

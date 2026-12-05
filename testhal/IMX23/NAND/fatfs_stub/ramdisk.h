@@ -9,8 +9,8 @@ typedef struct {
 
 #define BLK_READY 1
 #define blkGetDriverState(disk) ((disk)->storage != NULL ? BLK_READY : 0)
-#define blkIsWriteProtected(disk) false
-#define blkSync(disk) false
+#define blkIsWriteProtected(disk) ((void)(disk), false)
+#define blkSync(disk) ((void)(disk), false)
 
 static bool blkRead(RamDisk *disk, uint32_t sector, uint8_t *data,
                     uint32_t count) {

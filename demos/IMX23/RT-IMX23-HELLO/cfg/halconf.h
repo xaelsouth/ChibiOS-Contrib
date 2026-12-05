@@ -166,7 +166,11 @@
 #define HAL_USE_SERIAL_USB                  TRUE
 #endif
 
-#define USB_RNDIS_USE_SERIAL                TRUE
+/* Select mass storage instead of the CDC serial function. */
+#if !defined(USB_RNDIS_USE_MSC)
+#define USB_RNDIS_USE_MSC                   FALSE
+#endif
+#define USB_RNDIS_USE_SERIAL                (!USB_RNDIS_USE_MSC)
 
 /**
  * @brief   Enables the SIO subsystem.

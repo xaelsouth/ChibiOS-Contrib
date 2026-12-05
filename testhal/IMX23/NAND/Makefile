@@ -12,7 +12,7 @@ CFLAGS := -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
 LDFLAGS := -Wl,--gc-sections
 
 .PHONY: test test-dhara clean
-test: test_nand test_dma
+test: test_nand test_dma test-dhara
 	./test_nand
 	./test_dma
 
@@ -29,8 +29,8 @@ test_dma: test_dma.c hal.h $(PORT)/imx23_dma.c
 test_fatfs_ram: test_fatfs_ram.c hal.h fatfs_stub/board.h fatfs_stub/ramdisk.h $(DEMO)/fatfs_ramdisk.c $(DEMO)/cfg/ffconf.h $(FATFS)/ff.c $(FATFS)/ffunicode.c
 	$(CC) -Ifatfs_stub $(CFLAGS) -I$(DEMO)/cfg -I$(FATFS) -DIMX23_HELLO_SHELL_ONLY=1 $(LDFLAGS) -o $@ test_fatfs_ram.c $(FATFS)/ff.c $(FATFS)/ffunicode.c
 
-test_nand_dhara_adapter: test_nand_dhara_adapter.c chprintf.h hal.h fatfs_stub/board.h fatfs_stub/ramdisk.h $(DEMO)/nand_dhara.c $(DEMO)/nand_dhara.h $(DEMO)/fatfs_ramdisk.c $(DEMO)/fatfs_shell.c $(DEMO)/fatfs_shell.h $(DEMO)/cfg/ffconf.h $(FATFS)/ff.c $(FATFS)/ffunicode.c $(LFS)/lfs.c $(LFS)/lfs_util.c $(DHARA_BINDINGS)/dhara_fatfs.c $(DHARA_BINDINGS)/dhara_fatfs.h $(DHARA_BINDINGS)/dhara_littlefs.c $(DHARA_BINDINGS)/dhara_littlefs.h $(DHARA_BINDINGS)/dhara_bindings.c $(DHARA_BINDINGS)/dhara_bindings.h $(DHARA)/dhara/map.c $(DHARA)/dhara/journal.c $(DHARA)/dhara/error.c
-	$(CC) -Ifatfs_stub $(CFLAGS) -Wno-error=sign-compare -Wno-error=unused-parameter -I$(DEMO) -I$(DEMO)/cfg -I$(FATFS) -I$(LFS) -I$(DHARA_BINDINGS) -I$(DHARA)/include -DNAND_DHARA=1 -DIMX23_HELLO_SHELL_ONLY=1 $(LDFLAGS) -o $@ test_nand_dhara_adapter.c $(DEMO)/fatfs_shell.c $(FATFS)/ff.c $(FATFS)/ffunicode.c $(LFS)/lfs.c $(LFS)/lfs_util.c $(DHARA_BINDINGS)/dhara_fatfs.c $(DHARA_BINDINGS)/dhara_littlefs.c $(DHARA_BINDINGS)/dhara_bindings.c $(DHARA)/dhara/map.c $(DHARA)/dhara/journal.c $(DHARA)/dhara/error.c
+test_nand_dhara_adapter: test_nand_dhara_adapter.c chprintf.h hal.h fatfs_stub/board.h fatfs_stub/ramdisk.h fatfs_stub/usb_msc.h $(DEMO)/usb_msc_luns.c $(DEMO)/nand_dhara.c $(DEMO)/nand_dhara.h $(DEMO)/fatfs_ramdisk.c $(DEMO)/fatfs_shell.c $(DEMO)/fatfs_shell.h $(DEMO)/cfg/ffconf.h $(FATFS)/ff.c $(FATFS)/ffunicode.c $(LFS)/lfs.c $(LFS)/lfs_util.c $(DHARA_BINDINGS)/dhara_fatfs.c $(DHARA_BINDINGS)/dhara_fatfs.h $(DHARA_BINDINGS)/dhara_littlefs.c $(DHARA_BINDINGS)/dhara_littlefs.h $(DHARA_BINDINGS)/dhara_bindings.c $(DHARA_BINDINGS)/dhara_bindings.h $(DHARA)/dhara/map.c $(DHARA)/dhara/journal.c $(DHARA)/dhara/error.c
+	$(CC) -Ifatfs_stub $(CFLAGS) -Wno-error=sign-compare -Wno-error=unused-parameter -I$(DEMO) -I$(DEMO)/cfg -I$(FATFS) -I$(LFS) -I$(DHARA_BINDINGS) -I$(DHARA)/include -DNAND_DHARA=1 -DUSB_RNDIS_USE_MSC=1 -DIMX23_HELLO_SHELL_ONLY=1 $(LDFLAGS) -o $@ test_nand_dhara_adapter.c $(DEMO)/fatfs_shell.c $(FATFS)/ff.c $(FATFS)/ffunicode.c $(LFS)/lfs.c $(LFS)/lfs_util.c $(DHARA_BINDINGS)/dhara_fatfs.c $(DHARA_BINDINGS)/dhara_littlefs.c $(DHARA_BINDINGS)/dhara_bindings.c $(DHARA)/dhara/map.c $(DHARA)/dhara/journal.c $(DHARA)/dhara/error.c
 
 clean:
 	rm -f test_nand test_dma test_fatfs_ram test_nand_dhara_adapter

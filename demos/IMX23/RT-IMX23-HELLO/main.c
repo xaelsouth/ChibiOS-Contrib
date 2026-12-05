@@ -44,6 +44,16 @@
 #if HAL_USE_USB
 #include "usb_rndis.h"
 #include "usb_net_lwip.h"
+#if USB_RNDIS_USE_MSC
+#include "usb_msc_luns.h"
+#if !defined(NAND_DHARA) || !defined(BOARD_IMX23_EVK) || \
+    !defined(BOARD_ENC28J60) || !IMX23_HELLO_SHELL_ONLY
+#error "USB mass storage requires the shell-only i.MX23 EVK with NAND_DHARA"
+#endif
+#if defined(GDB_USB_INSPECT)
+#error "GDB_USB_INSPECT requires USB serial, not mass storage"
+#endif
+#endif
 #include "lwip_start.h"
 #include "telnetd.h"
 #include "net_shell.h"
@@ -588,7 +598,6 @@ static int nand_ensure(void) {
 static FATFS dhara_fs;
 static uint8_t dhara_format_buffer[NAND_DHARA_SECTOR_SIZE];
 static bool dhara_fs_mounted;
-static MUTEX_DECL(dhara_fs_mutex);
 
 static void cmd_dhara_locked(BaseSequentialStream *chp, int argc, char *argv[]) {
   FRESULT fr;
@@ -731,17 +740,31 @@ static void cmd_dhara_locked(BaseSequentialStream *chp, int argc, char *argv[]) 
 }
 
 static void cmd_dhara(BaseSequentialStream *chp, int argc, char *argv[]) {
-  chMtxLock(&dhara_fs_mutex);
+  chMtxLock(nand_dhara_mutex());
+#if USB_RNDIS_USE_MSC
+  if (usb_msc_luns_owned()) {
+    chprintf(chp, "USB mass storage owns the disks; eject and use usbmsc stop\r\n");
+    chMtxUnlock(nand_dhara_mutex());
+    return;
+  }
+#endif
   cmd_dhara_locked(chp, argc, argv);
-  chMtxUnlock(&dhara_fs_mutex);
+  chMtxUnlock(nand_dhara_mutex());
 }
 
 #if defined(BOARD_ENC28J60)
 static void cmd_fs(BaseSequentialStream *chp, const char *command,
                    int argc, char *argv[]) {
-  chMtxLock(&dhara_fs_mutex);
+  chMtxLock(nand_dhara_mutex());
+#if USB_RNDIS_USE_MSC
+  if (usb_msc_luns_owned()) {
+    chprintf(chp, "USB mass storage owns the disks; eject and use usbmsc stop\r\n");
+    chMtxUnlock(nand_dhara_mutex());
+    return;
+  }
+#endif
   fatfs_shell_command(chp, command, argc, argv, dhara_fs_mounted);
-  chMtxUnlock(&dhara_fs_mutex);
+  chMtxUnlock(nand_dhara_mutex());
 }
 
 #define FS_COMMAND(name) \
@@ -772,10 +795,17 @@ static void cmd_sha256sum(BaseSequentialStream *chp, int argc, char *argv[]) {
     return;
   }
 #if defined(NAND_DHARA)
-  chMtxLock(&dhara_fs_mutex);
+  chMtxLock(nand_dhara_mutex());
+#if USB_RNDIS_USE_MSC
+  if (usb_msc_luns_owned()) {
+    chprintf(chp, "USB mass storage owns the disks; eject and use usbmsc stop\r\n");
+    chMtxUnlock(nand_dhara_mutex());
+    return;
+  }
+#endif
   if (fatfs_shell_path(chp, argv[0], path, dhara_fs_mounted))
     ramfs_sha256sum(chp, path, argv[0]);
-  chMtxUnlock(&dhara_fs_mutex);
+  chMtxUnlock(nand_dhara_mutex());
 #else
   if (strncmp(argv[0], "ram:", 4U) == 0 && ramfs_ensure(chp)) {
     char path[FF_MAX_LFN + 4U];
@@ -1394,6 +1424,9 @@ static void cmd_dcp(BaseSequentialStream *chp, int argc, char *argv[]) {
 
 #if HAL_USE_USB && IMX23_HELLO_SHELL_ONLY
 static void cmd_usbnet(BaseSequentialStream *chp, int argc, char *argv[]);
+#if USB_RNDIS_USE_MSC
+static void cmd_usbmsc(BaseSequentialStream *chp, int argc, char *argv[]);
+#endif
 #if USB_RNDIS_USE_SERIAL
 static void cmd_usbserial(BaseSequentialStream *chp, int argc, char *argv[]);
 #endif
@@ -1430,26 +1463,65 @@ extern void gdb_usb_inspect_command(BaseSequentialStream *chp, int argc,
 
 #if defined(NAND_DHARA) && defined(BOARD_ENC28J60)
 static void cmd_nand_serialized(BaseSequentialStream *chp, int argc, char *argv[]) {
-  chMtxLock(&dhara_fs_mutex);
+  chMtxLock(nand_dhara_mutex());
+#if USB_RNDIS_USE_MSC
+  if (usb_msc_luns_owned()) {
+    chprintf(chp, "USB mass storage owns the disks; eject and use usbmsc stop\r\n");
+    chMtxUnlock(nand_dhara_mutex());
+    return;
+  }
+#endif
   cmd_nand(chp, argc, argv);
-  chMtxUnlock(&dhara_fs_mutex);
+  chMtxUnlock(nand_dhara_mutex());
 }
 
 static void cmd_tftp_serialized(BaseSequentialStream *chp, int argc, char *argv[]) {
-  chMtxLock(&dhara_fs_mutex);
+  chMtxLock(nand_dhara_mutex());
+#if USB_RNDIS_USE_MSC
+  if (usb_msc_luns_owned()) {
+    chprintf(chp, "USB mass storage owns the disks; eject and use usbmsc stop\r\n");
+    chMtxUnlock(nand_dhara_mutex());
+    return;
+  }
+#endif
   imx23_enc_cmd_tftp(chp, argc, argv);
-  chMtxUnlock(&dhara_fs_mutex);
+  chMtxUnlock(nand_dhara_mutex());
 }
 
 static void cmd_ramfs_serialized(BaseSequentialStream *chp, int argc, char *argv[]) {
-  chMtxLock(&dhara_fs_mutex);
+  chMtxLock(nand_dhara_mutex());
+#if USB_RNDIS_USE_MSC
+  if (usb_msc_luns_owned()) {
+    chprintf(chp, "USB mass storage owns the disks; eject and use usbmsc stop\r\n");
+    chMtxUnlock(nand_dhara_mutex());
+    return;
+  }
+#endif
   ramfs_cmd(chp, argc, argv);
-  chMtxUnlock(&dhara_fs_mutex);
+  chMtxUnlock(nand_dhara_mutex());
+}
+
+static void cmd_nandprobe_serialized(BaseSequentialStream *chp, int argc, char *argv[]) {
+  chMtxLock(nand_dhara_mutex());
+#if USB_RNDIS_USE_MSC
+  if (usb_msc_luns_owned()) {
+    chprintf(chp, "USB mass storage owns the disks; eject and use usbmsc stop\r\n");
+    chMtxUnlock(nand_dhara_mutex());
+    return;
+  }
+#endif
+  cmd_nandprobe(chp, argc, argv);
+  chMtxUnlock(nand_dhara_mutex());
 }
 #endif
 
+static void cmd_reboot(BaseSequentialStream *chp, int argc, char *argv[]);
+static void cmd_reset(BaseSequentialStream *chp, int argc, char *argv[]);
+
 static const ShellCommand commands[] = {
   { "devmem", cli_cmd_devmem },
+  { "reboot", cmd_reboot },
+  { "reset", cmd_reset },
   CLI_SYSLOG_SHELL_CMD
 #if defined(GDB_EXCEPTION_TEST)
   { "gdbexception", cmd_gdbexception },
@@ -1460,6 +1532,9 @@ static const ShellCommand commands[] = {
 #if defined(BOARD_IMX23_EVK) && IMX23_HELLO_SHELL_ONLY
 #if HAL_USE_USB
   { "usbnet", cmd_usbnet },
+#if USB_RNDIS_USE_MSC
+  { "usbmsc", cmd_usbmsc },
+#endif
 #if USB_RNDIS_USE_SERIAL
   { "usbserial", cmd_usbserial },
 #endif
@@ -1468,7 +1543,11 @@ static const ShellCommand commands[] = {
   { "lvgltest", cmd_lvgltest },
   { "touchstat", cmd_touchstat },
   { "adc", cmd_adc },
+#if defined(NAND_DHARA) && defined(BOARD_ENC28J60)
+  { "nandprobe", cmd_nandprobe_serialized },
+#else
   { "nandprobe", cmd_nandprobe },
+#endif
 #if defined(NAND_DHARA) && defined(BOARD_ENC28J60)
   { "nand", cmd_nand_serialized },
 #else
@@ -1574,6 +1653,19 @@ static bool usb_net_start(void) {
   ip4addr_aton("192.168.201.1", &gw);
 
   usbObjectInit(&USBD1);
+#if USB_RNDIS_USE_MSC
+  int nand_rc = nand_ensure();
+  if (nand_rc == 0) {
+    nand_rc = nand_dhara_open(cli_syslog_console(), &IMX23NAND1, false);
+  }
+  if (nand_rc != 0) {
+    log_line("USB MSC NAND unavailable: %d", nand_rc);
+  }
+  if (!usb_msc_luns_start(cli_syslog_console())) {
+    log_line("USB MSC LUN registration failed");
+    return false;
+  }
+#endif
   err = usb_net_lwip_init(&usbnet1, &rndis1, &USBD1, usb_device_mac,
                           usb_host_mac, &ip, &nm, &gw,
                           !IMX23_HELLO_SHELL_ONLY);
@@ -1600,6 +1692,19 @@ static bool usb_net_start(void) {
 }
 
 #if IMX23_HELLO_SHELL_ONLY
+#if USB_RNDIS_USE_MSC
+static void cmd_usbmsc(BaseSequentialStream *chp, int argc, char *argv[]) {
+  if (argc != 1 || strcmp(argv[0], "stop") != 0) {
+    chprintf(chp, "usage: eject both USB drives on the host, then usbmsc stop\r\n");
+    return;
+  }
+  if (!usb_msc_luns_stop()) {
+    chprintf(chp, "USB MSC stop failed or already stopped\r\n");
+    return;
+  }
+  chprintf(chp, "USB MSC stopped; reboot to export drives again\r\n");
+}
+#endif
 static void cmd_usbnet(BaseSequentialStream *chp, int argc, char *argv[]) {
   (void)argv;
   if (argc != 0) {
@@ -1661,7 +1766,50 @@ void boot_trace_set_console(BaseSequentialStream *console);
 #endif
 
 static bool console_flush_device(void) {
-  return sioSynchronizeTXEnd(&SIOD1, TIME_INFINITE) == MSG_OK;
+  unsigned i;
+
+  /* i.MX23 UART has no transmit-complete interrupt to wake a TXEND waiter. */
+  for (i = 0U; i < 1000U && sioIsTXOngoingX(&SIOD1); i++) {
+    chThdSleepMilliseconds(1);
+  }
+  return !sioIsTXOngoingX(&SIOD1);
+}
+
+#define IMX23_CLKCTRL_RESET     IMX23_REG(IMX23_CLKCTRL_BASE + 0x120U)
+#define IMX23_CLKCTRL_CHIP_RESET (1U << 1)
+
+static void cmd_reboot(BaseSequentialStream *chp, int argc, char *argv[]) {
+
+  (void)argc; (void)argv;
+#if defined(NAND_DHARA) && defined(BOARD_ENC28J60)
+  chMtxLock(nand_dhara_mutex());
+#if USB_RNDIS_USE_MSC
+  if (usb_msc_luns_owned()) {
+    chMtxUnlock(nand_dhara_mutex());
+    chprintf(chp, "reboot: eject USB drives and run usbmsc stop first\r\n");
+    return;
+  }
+#endif
+  if (nand_dhara_ready() && nand_dhara_sync() != 0) {
+    chMtxUnlock(nand_dhara_mutex());
+    chprintf(chp, "reboot: NAND sync failed\r\n");
+    return;
+  }
+  chMtxUnlock(nand_dhara_mutex());
+#endif
+  chprintf(chp, "reboot: full chip reset; BootROM selects the boot source\r\n");
+  if (!cli_syslog_flush()) {
+    chprintf(chp, "reboot: console flush failed\r\n");
+    return;
+  }
+  IMX23_CLKCTRL_RESET = IMX23_CLKCTRL_CHIP_RESET;
+  for (;;) { }
+}
+
+static void cmd_reset(BaseSequentialStream *chp, int argc, char *argv[]) {
+
+  (void)argc; (void)argv;
+  chprintf(chp, "reset: warm restart is not supported; use reboot\r\n");
 }
 
 int main(void) {

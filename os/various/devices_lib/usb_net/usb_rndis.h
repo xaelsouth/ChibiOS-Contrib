@@ -45,6 +45,20 @@
 #error "USB_RNDIS_USE_SERIAL requires HAL_USE_SERIAL_USB"
 #endif
 
+#ifndef USB_RNDIS_USE_MSC
+#define USB_RNDIS_USE_MSC 0
+#endif
+
+#if USB_RNDIS_USE_SERIAL && USB_RNDIS_USE_MSC
+#error "USB serial and mass storage require the same endpoint"
+#endif
+
+#if USB_RNDIS_USE_MSC
+/* Mass storage bulk IN/OUT pair occupies the serial notification endpoint. */
+#define USB_RNDIS_MSC_EP        4U
+#define USB_RNDIS_MSC_IFACE     2U
+#endif
+
 /*===========================================================================*/
 /* Module constants.                                                         */
 /*===========================================================================*/

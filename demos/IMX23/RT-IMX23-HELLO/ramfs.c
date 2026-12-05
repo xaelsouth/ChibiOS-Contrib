@@ -43,6 +43,18 @@ static uint8_t format_buffer[4096];
 RamDisk ramfs_disk;
 static FATFS ramfs;
 static bool ramfs_mounted;
+static bool ramfs_format_allowed = true;
+
+bool ramfs_block_start(void) {
+
+  if (blkGetDriverState(&ramfs_disk) == BLK_READY) {
+    return true;
+  }
+  ramdiskObjectInit(&ramfs_disk);
+  ramdiskStart(&ramfs_disk, ramfs_storage, RAMDISK_SECTOR_SIZE,
+               RAMDISK_SECTOR_COUNT, false);
+  return blkGetDriverState(&ramfs_disk) == BLK_READY;
+}
 
 static bool ramfs_ready(BaseSequentialStream *chp) {
   static const MKFS_PARM options = { FM_FAT | FM_SFD, 1U, 0U, 0U, 0U };
@@ -51,17 +63,23 @@ static bool ramfs_ready(BaseSequentialStream *chp) {
   if (ramfs_mounted) {
     return true;
   }
-  ramdiskObjectInit(&ramfs_disk);
-  ramdiskStart(&ramfs_disk, ramfs_storage, RAMDISK_SECTOR_SIZE,
-               RAMDISK_SECTOR_COUNT, false);
-  rc = f_mkfs("0:", &options, format_buffer, sizeof(format_buffer));
-  if (rc == FR_OK) {
-    rc = f_mount(&ramfs, "0:", 1U);
+  if (!ramfs_block_start()) {
+    chprintf(chp, "RAMdisk start failed\r\n");
+    return false;
+  }
+  rc = f_mount(&ramfs, "0:", 1U);
+  if (rc == FR_NO_FILESYSTEM && ramfs_format_allowed) {
+    rc = f_mkfs("0:", &options, format_buffer, sizeof(format_buffer));
+    if (rc == FR_OK) {
+      ramfs_format_allowed = false;
+      rc = f_mount(&ramfs, "0:", 1U);
+    }
   }
   if (rc != FR_OK) {
     chprintf(chp, "RAM filesystem initialization failed: %d\r\n", (int)rc);
     return false;
   }
+  ramfs_format_allowed = false;
   ramfs_mounted = true;
   chprintf(chp, "RAM filesystem initialized (16 MiB, lost on reset)\r\n");
   return true;
@@ -69,6 +87,19 @@ static bool ramfs_ready(BaseSequentialStream *chp) {
 
 bool ramfs_ensure(BaseSequentialStream *chp) {
   return ramfs_ready(chp);
+}
+
+bool ramfs_prepare_export(BaseSequentialStream *chp) {
+  FRESULT rc;
+
+  if (!ramfs_ready(chp)) return false;
+  rc = f_mount(NULL, "0:", 0U);
+  if (rc != FR_OK) {
+    chprintf(chp, "RAM filesystem unmount failed: %d\r\n", (int)rc);
+    return false;
+  }
+  ramfs_mounted = false;
+  return true;
 }
 
 static bool ramfs_name_valid(const char *name) {
