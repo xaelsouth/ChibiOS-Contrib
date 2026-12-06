@@ -51,6 +51,12 @@
 #define TELNETD_STACKSIZE       2048U
 #endif
 
+/* Completion buffer entries: must exceed the number of shell commands
+   (application table plus the shell's built-ins). */
+#if !defined(TELNETD_MAX_COMPLETIONS)
+#define TELNETD_MAX_COMPLETIONS 96U
+#endif
+
 /*===========================================================================*/
 /* Module local types.                                                       */
 /*===========================================================================*/
@@ -159,8 +165,41 @@ static const struct BaseSequentialStreamVMT telnet_stream_vmt = {
   .get   = ts_get
 };
 
-/* Telnet daemon thread: accept one client at a time, run xshell on it. */
-static THD_WORKING_AREA(telnetd_wa, TELNETD_STACKSIZE);
+/* One session at a time. shellThread() ends in chThdExit(), so it runs on
+   its own thread and the listener waits for it. */
+static THD_WORKING_AREA(telnetd_session_wa, TELNETD_STACKSIZE);
+static telnet_stream_t session_stream;
+#if SHELL_USE_HISTORY == TRUE
+static char session_history[SHELL_MAX_HIST_BUFF];
+#endif
+#if SHELL_USE_COMPLETION == TRUE
+static char *session_completions[TELNETD_MAX_COMPLETIONS];
+#endif
+
+static void telnetd_run_session(const ShellCommand *commands, int cfd) {
+  /* On this stack: the listener blocks in chThdWait() for the session. */
+  ShellConfig cfg = {
+    .sc_channel = &session_stream.stream,
+    .sc_commands = commands,
+#if SHELL_USE_HISTORY == TRUE
+    .sc_histbuf = session_history,
+    .sc_histsize = sizeof(session_history),
+#endif
+#if SHELL_USE_COMPLETION == TRUE
+    .sc_completion = session_completions,
+#endif
+  };
+  thread_t *tp;
+
+  session_stream.stream.vmt = &telnet_stream_vmt;
+  session_stream.fd = cfd;
+  tp = chThdCreateStatic(telnetd_session_wa, sizeof(telnetd_session_wa),
+                         NORMALPRIO - 2U, shellThread, &cfg);
+  (void)chThdWait(tp);    /* returns when the stream resets */
+}
+
+/* Telnet daemon thread: accept one client at a time, run a shell on it. */
+static THD_WORKING_AREA(telnetd_wa, 1024);
 static THD_FUNCTION(telnetd_thread, arg) {
   const ShellCommand *commands = (const ShellCommand *)arg;
   int lfd;
@@ -206,29 +245,7 @@ static THD_FUNCTION(telnetd_thread, arg) {
       (void)lwip_write(cfd, neg, sizeof(neg));
     }
 
-    /* Run the shell on this connection until the client goes away. */
-    {
-      telnet_stream_t ts;
-#if SHELL_USE_HISTORY == TRUE
-      static char history[SHELL_MAX_HIST_BUFF];
-#endif
-      ShellConfig cfg = {
-        .sc_channel = &ts.stream,
-        .sc_commands = commands,
-#if SHELL_USE_HISTORY == TRUE
-        .sc_histbuf = history,
-        .sc_histsize = sizeof(history),
-#endif
-#if SHELL_USE_COMPLETION == TRUE
-        .sc_completion = NULL,
-#endif
-      };
-
-      ts.stream.vmt = &telnet_stream_vmt;
-      ts.fd         = cfd;
-      shellThread(&cfg);      /* returns when the stream resets         */
-    }
-
+    telnetd_run_session(commands, cfd);
     lwip_close(cfd);
   }
 

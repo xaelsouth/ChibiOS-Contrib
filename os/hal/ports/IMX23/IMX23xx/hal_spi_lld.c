@@ -158,9 +158,11 @@ void spi_lld_start(SPIDriver *spip) {
   uint32_t mode = spip->config->mode & 3U;
   uint32_t ctrl1;
 
-  /* SSP clock: 24MHz XTAL / 1, ungated. */
-  IMX23_REG(IMX23_CLKCTRL_CLKSEQ) |= IMX23_CLKCTRL_CLKSEQ_SSP_SEL_XTAL;
-  IMX23_REG(IMX23_CLKCTRL_CLKSEQ) &= ~IMX23_CLKCTRL_CLKSEQ_BYPASS_SSP0;
+  /* SSP clock: 24MHz XTAL / 1, ungated (IMX23_SSP_CLK_HZ assumes XTAL).
+     BYPASS_SSP=0 would select ref_io, which the bootlets leave gated
+     (FRAC0.CLKGATEIO): the SSP block then has no clock and the soft reset
+     below never completes. SET is atomic w.r.t. the PIX/CPU bypass bits. */
+  IMX23_REG_SET(IMX23_CLKCTRL_CLKSEQ, IMX23_CLKCTRL_CLKSEQ_BYPASS_SSP0);
   IMX23_REG(IMX23_CLKCTRL_SSP0) = 1U;   /* divider 1 */
   IMX23_REG_CLR(IMX23_CLKCTRL_SSP0, IMX23_CLKCTRL_SSP_CLKGATE);
 

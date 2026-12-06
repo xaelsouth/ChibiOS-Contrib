@@ -1,2 +1,6 @@
 SUBSYSTEM=="tty", ENV{ID_VENDOR_ID}=="0525", ENV{ID_MODEL_ID}=="a4a1", ENV{ID_SERIAL}=="ChibiOS_RNDIS_Gadget", ENV{ID_USB_INTERFACE_NUM}=="02", SYMLINK+="ttyUSBCH0", ENV{ID_MM_PORT_IGNORE}="1"
 SUBSYSTEM=="net", ACTION=="add", ENV{ID_VENDOR_ID}=="0525", ENV{ID_MODEL_ID}=="a4a1", ENV{ID_SERIAL}=="ChibiOS_RNDIS_Gadget", ENV{ID_USB_INTERFACE_NUM}=="00", ATTR{address}=="02:00:00:00:00:01", NAME="usbch0"
+# i.MX23 BootROM USB recovery (HID) device: let users in dialout (same group
+# as the serial consoles) push .sb images with tools/sb_loader (libusb)
+# without sudo.
+SUBSYSTEM=="usb", ATTR{idVendor}=="066f", ATTR{idProduct}=="3780", MODE="0660", GROUP="dialout"

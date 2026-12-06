@@ -43,7 +43,16 @@ static const imx23_pad_t board_pads[] = {
   { 1, 26, 2, IMX23_DRIVE_4MA | IMX23_DRIVE_3V3 },   /* PWM0 -> DUART_RX */
   { 1, 27, 2, IMX23_DRIVE_4MA | IMX23_DRIVE_3V3 },   /* PWM1 -> DUART_TX */
 
-  /* User LEDs */
+#if IMX23_SIO_USE_AUART0 == TRUE
+  /* Application UART (SIOD2, 0x8006C000; Linux "auart0" on the EVK):
+     dedicated AUART1_* pads, bank0 pins 26..29 function 0. */
+  { 0, 28, 0, IMX23_DRIVE_4MA | IMX23_DRIVE_3V3 },   /* AUART1_RX  */
+  { 0, 29, 0, IMX23_DRIVE_4MA | IMX23_DRIVE_3V3 },   /* AUART1_TX  */
+  { 0, 26, 0, IMX23_DRIVE_4MA | IMX23_DRIVE_3V3 },   /* AUART1_CTS */
+  { 0, 27, 0, IMX23_DRIVE_4MA | IMX23_DRIVE_3V3 },   /* AUART1_RTS */
+#endif
+
+  /* SD slot power switch and write-protect (see board.h) */
   { 1, 29, 3, DRIVE_GPIO },                          /* PWM3 -> GPIO_1_29 */
   { 1, 30, 3, DRIVE_GPIO },                          /* PWM4 -> GPIO_1_30 */
 
@@ -85,6 +94,12 @@ void boardInit(void) {
     imx23_iomux_set_pad(board_pads[i].bank, board_pads[i].pin,
                        board_pads[i].func, board_pads[i].drive);
   }
+
+  /* Keep the SD slot powered (see board.h). Left floating, the supply
+     drops out some 20 s after boot and the ENC28J60 on the slot dies. */
+  palSetPad(BOARD_SD_POWER_PORT, BOARD_SD_POWER_PAD);
+  palSetPadMode(BOARD_SD_POWER_PORT, BOARD_SD_POWER_PAD, PAL_MODE_OUTPUT_PUSHPULL);
+  palSetPadMode(BOARD_SD_WP_PORT, BOARD_SD_WP_PAD, PAL_MODE_INPUT);
 }
 
 #endif /* !__IMX23_LDSCRIPT__ */

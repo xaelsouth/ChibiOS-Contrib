@@ -19,7 +19,6 @@
 #include "board.h"
 #include "ramfs.h"
 
-#if defined(BOARD_IMX23_EVK) && defined(BOARD_ENC28J60) && IMX23_HELLO_SHELL_ONLY
 
 #include <string.h>
 #include <strings.h>
@@ -512,4 +511,3 @@ done:
   }
 }
 
-#endif

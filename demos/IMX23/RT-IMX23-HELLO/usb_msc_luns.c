@@ -17,15 +17,14 @@
 #include "hal.h"
 #include "board.h"
 
-#if USB_RNDIS_USE_MSC && defined(BOARD_IMX23_EVK) && \
-    defined(BOARD_ENC28J60) && IMX23_HELLO_SHELL_ONLY && defined(NAND_DHARA)
+#if USB_RNDIS_USE_MSC && defined(BOARD_HAS_NAND)
 
 #include <string.h>
 
 #include "usb_msc.h"
 #include "ramdisk.h"
 #include "ramfs.h"
-#if defined(NAND_DHARA)
+#if defined(BOARD_HAS_NAND)
 #include "nand_dhara.h"
 #include "dhara_bindings.h"
 #endif
@@ -96,7 +95,7 @@ static int ram_lun_sync(void *ctx) {
 /* the FatFs shell commands through nand_dhara_mutex().                      */
 /*===========================================================================*/
 
-#if defined(NAND_DHARA)
+#if defined(BOARD_HAS_NAND)
 #define NAND_LBS_PER_SECTOR     (NAND_DHARA_SECTOR_SIZE / USB_MSC_BLOCK_SIZE)
 
 static uint8_t nand_cache[NAND_DHARA_SECTOR_SIZE];
@@ -268,7 +267,7 @@ static usb_msc_t msc1;
 static usb_msc_lun_t msc_luns[] = {
   { ram_lun_ready, ram_lun_wp, ram_lun_blocks,
     ram_lun_read, ram_lun_write, ram_lun_sync, NULL, &ramfs_disk },
-#if defined(NAND_DHARA)
+#if defined(BOARD_HAS_NAND)
   { nand_lun_ready, nand_lun_wp, nand_lun_blocks,
     nand_lun_read, nand_lun_write, nand_lun_sync, nand_lun_trim, NULL },
 #endif

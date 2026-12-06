@@ -33,14 +33,14 @@ extern "C" {
 
 /**
  * @brief   CPU speed profiles.
- * @note    The CPU reference depends on the bootstream's fractional divider;
- *          HBUS is derived from the CPU clock. vddd_mV == 0 means
- *          "leave unchanged".
+ * @note    The CPU reference is PLL0 * 18 / FRAC0.CPUFRAC as set by the
+ *          bootstream (454.74 MHz on the EVK); HBUS is divided from the CPU
+ *          clock. vddd_mV == 0 selects the VDDD the bootstream programmed.
  */
 typedef struct {
   uint8_t  div_cpu;    /**< HW_CLKCTRL_CPU.DIV_CPU                          */
   uint8_t  div_hbus;   /**< HW_CLKCTRL_HBUS.DIV                             */
-  uint16_t vddd_mV;    /**< VDDD target in mV, 0 = keep current             */
+  uint16_t vddd_mV;    /**< VDDD target in mV, 0 = bootstream value         */
 } imx23_clock_profile_t;
 
 #define IMX23_CLOCK_PROFILE_COUNT   3
@@ -54,12 +54,34 @@ extern const imx23_clock_profile_t imx23_clock_profiles[IMX23_CLOCK_PROFILE_COUN
 uint32_t imx23_clock_cpu_hz(void);
 
 /**
+ * @brief   Returns the CPU PLL reference (PLL0 * 18 / CPUFRAC) in Hz.
+ */
+uint32_t imx23_clock_ref_cpu_hz(void);
+
+/**
+ * @brief   Returns the current HBUS (AHB) frequency in Hz.
+ */
+uint32_t imx23_clock_hbus_hz(void);
+
+/**
+ * @brief   Returns the current VDDD target in mV.
+ */
+uint32_t imx23_clock_vddd_mV(void);
+
+/**
+ * @brief   Returns the VDDD target of a profile in mV (resolves 0).
+ */
+uint32_t imx23_clock_profile_vddd_mV(unsigned profile);
+
+/**
  * @brief   Returns the index of the currently active profile (best match).
  */
 unsigned imx23_clock_current_profile(void);
 
 /**
- * @brief   Switches CPU/HBUS dividers and optionally VDDD.
+ * @brief   Switches CPU/HBUS dividers and VDDD.
+ * @note    VDDD is raised (and allowed to settle) before speeding up and
+ *          lowered only after slowing down.
  *
  * @param[in] profile   profile index (0..IMX23_CLOCK_PROFILE_COUNT-1)
  * @return              the new CPU frequency in Hz.

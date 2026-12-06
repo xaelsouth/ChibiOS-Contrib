@@ -22,9 +22,5 @@
 void imx23_enc_cmd_probe(BaseSequentialStream *chp, int argc, char *argv[]);
 void imx23_enc_cmd_arp_probe(BaseSequentialStream *chp, int argc, char *argv[]);
 void imx23_enc_cmd_start(BaseSequentialStream *chp, int argc, char *argv[]);
-void imx23_enc_cmd_ifconfig(BaseSequentialStream *chp, int argc, char *argv[]);
-void imx23_enc_cmd_arp(BaseSequentialStream *chp, int argc, char *argv[]);
-void imx23_enc_cmd_ping(BaseSequentialStream *chp, int argc, char *argv[]);
-void imx23_enc_cmd_tftp(BaseSequentialStream *chp, int argc, char *argv[]);
 
 #endif

@@ -27,7 +27,7 @@
 #include "syslog.h"
 #include "lwip_start.h"
 
-#if defined(BOARD_ENC28J60) && IMX23_HELLO_SHELL_ONLY
+#if defined(BOARD_ENC28J60)
 #include "lwip/netifapi.h"
 #include "lwip/tcpip.h"
 #include "lwip/pbuf.h"
@@ -163,14 +163,10 @@ static bool enc_probe_phy_status(uint16_t *status) {
   return true;
 }
 
-static bool enc_probe_start(BaseSequentialStream *chp) {
+/* Pads, clock and a full block reset of SSP0 for the ENC28J60 (SPI mode 0,
+   8-bit, 6 MHz). Clears any sticky SSP error. Returns NULL or an error. */
+static const char *enc_ssp_init(void) {
   static const uint8_t pins[] = { 0U, 2U, 5U, 6U };
-  static const uint8_t reset[] = { 0xFFU };
-  static const uint8_t read_estat[] = { 0x1DU };
-  static const uint8_t select_bank3[] = { 0x9FU, 0x03U };
-  static const uint8_t read_revision[] = { 0x12U };
-  uint8_t estat, revision;
-  uint16_t phstat2;
   unsigned i;
 
   for (i = 0U; i < sizeof(pins); i++) {
@@ -184,25 +180,39 @@ static bool enc_probe_start(BaseSequentialStream *chp) {
        ~(IMX23_CLKCTRL_SSP_CLKGATE | IMX23_CLKCTRL_SSP_DIV_MASK)) | 1U;
   IMX23_REG_CLR(ENC_PROBE_CTRL0, IMX23_SSP_CTRL0_SFTRST);
   if (!enc_probe_wait(ENC_PROBE_CTRL0, IMX23_SSP_CTRL0_SFTRST, 0U)) {
-    chprintf(chp, "SSP0 reset release timed out\r\n");
-    return false;
+    return "SSP0 reset release timed out";
   }
   IMX23_REG_CLR(ENC_PROBE_CTRL0, IMX23_SSP_CTRL0_CLKGATE);
   IMX23_REG_SET(ENC_PROBE_CTRL0, IMX23_SSP_CTRL0_SFTRST);
   if (!enc_probe_wait(ENC_PROBE_CTRL0, IMX23_SSP_CTRL0_CLKGATE,
                       IMX23_SSP_CTRL0_CLKGATE)) {
-    chprintf(chp, "SSP0 reset timed out\r\n");
-    return false;
+    return "SSP0 reset timed out";
   }
   IMX23_REG_CLR(ENC_PROBE_CTRL0, IMX23_SSP_CTRL0_SFTRST);
   if (!enc_probe_wait(ENC_PROBE_CTRL0, IMX23_SSP_CTRL0_SFTRST, 0U)) {
-    chprintf(chp, "SSP0 reset release timed out\r\n");
-    return false;
+    return "SSP0 reset release timed out";
   }
   IMX23_REG_CLR(ENC_PROBE_CTRL0, IMX23_SSP_CTRL0_CLKGATE);
   IMX23_REG(ENC_PROBE_TIMING) = IMX23_SSP_TIMING_TIMEOUT_MASK | (4U << 8);
   IMX23_REG(ENC_PROBE_CTRL1) = IMX23_SSP_CTRL1_WORD_LENGTH_8;
   IMX23_REG(ENC_PROBE_CTRL0) = 0U;
+  return NULL;
+}
+
+static bool enc_probe_start(BaseSequentialStream *chp) {
+  const char *err;
+  static const uint8_t reset[] = { 0xFFU };
+  static const uint8_t read_estat[] = { 0x1DU };
+  static const uint8_t select_bank3[] = { 0x9FU, 0x03U };
+  static const uint8_t read_revision[] = { 0x12U };
+  uint8_t estat, revision;
+  uint16_t phstat2;
+
+  err = enc_ssp_init();
+  if (err != NULL) {
+    chprintf(chp, "%s\r\n", err);
+    return false;
+  }
 
   if (!enc_probe_transfer(reset, sizeof(reset), NULL, 0U)) {
     chprintf(chp, "ENC28J60 reset SPI transfer timed out\r\n");
@@ -229,7 +239,9 @@ static bool enc_probe_start(BaseSequentialStream *chp) {
   }
   chprintf(chp, "PHSTAT2=0x%04x link: %s\r\n",
            (unsigned)phstat2, (phstat2 & 0x0400U) ? "UP" : "DOWN");
-  return (phstat2 & 0x0400U) != 0U;
+  /* A down link is not an error: encnet_thread polls PHSTAT2 every second
+     and moves the netif link up/down with the cable. */
+  return true;
 }
 
 void imx23_enc_cmd_probe(BaseSequentialStream *chp, int argc, char *argv[]) {
@@ -512,7 +524,8 @@ static bool encnet_read_rx(uint16_t offset, uint8_t *buf, uint16_t length) {
   return true;
 }
 
-/* Returns 1 for a packet, 0 for no packet, -1 for an SPI or RX error. */
+/* Returns 1 for a packet, 0 for no packet, -1 for an SPI error, -2 for a
+   corrupt receive header. */
 static int encnet_receive(uint16_t *length) {
   uint8_t count, hdr[6];
   uint16_t next, size, status;
@@ -531,7 +544,7 @@ static int encnet_receive(uint16_t *length) {
   size = (uint16_t)hdr[2] | ((uint16_t)hdr[3] << 8);
   status = (uint16_t)hdr[4] | ((uint16_t)hdr[5] << 8);
   if (next > 0x19FFU || size > sizeof(encnet_rx) || size < 4U) {
-    return -1;
+    return -2;
   }
   if ((status & 0x80U) != 0U && size > 4U &&
       !encnet_read_rx((encnet_rx_next + sizeof(hdr)) % 0x1A00U,
@@ -545,6 +558,30 @@ static int encnet_receive(uint16_t *length) {
   encnet_rx_next = next;
   *length = (status & 0x80U) != 0U ? size - 4U : 0U;
   return 1;
+}
+
+/* Soft-reset the chip and program it again from scratch (buffers, MAC,
+   RX enable). Called with encnet_mutex held. */
+static bool encnet_recover(void) {
+  static const uint8_t reset[] = { 0xFFU };
+  uint8_t estat = 0U;
+  unsigned i;
+
+  if (enc_ssp_init() != NULL ||
+      !enc_probe_transfer(reset, sizeof(reset), NULL, 0U)) {
+    return false;
+  }
+  for (i = 0U; i < 10U; i++) {
+    chThdSleepMilliseconds(2);
+    if (enc_probe_read(0x1DU, &estat) && (estat & 0x01U) != 0U) {
+      break;
+    }
+  }
+  if ((estat & 0x01U) == 0U || !enc_setup_mac()) {
+    return false;
+  }
+  encnet_rx_next = 0U;
+  return true;
 }
 
 static THD_FUNCTION(encnet_thread, arg) {
@@ -561,9 +598,24 @@ static THD_FUNCTION(encnet_thread, arg) {
     result = encnet_receive(&length);
     chMtxUnlock(&encnet_mutex);
     if (result < 0) {
-      cli_syslog_printf(3U, "ENC28J60 receive failed; link disabled");
+      unsigned attempts = 0U;
+      bool ok;
+
+      cli_syslog_printf(3U, "ENC28J60 receive failed (%s); resetting chip",
+                        result == -2 ? "corrupt header" : "SPI error");
       (void)netifapi_netif_set_link_down(&encnet_if);
-      return;
+      link_up = false;
+      do {
+        if (attempts++ != 0U) {
+          chThdSleepMilliseconds(1000);
+        }
+        chMtxLock(&encnet_mutex);
+        ok = encnet_recover();
+        chMtxUnlock(&encnet_mutex);
+      } while (!ok);
+      cli_syslog_printf(5U, "ENC28J60 recovered after %u attempt(s)", attempts);
+      last_link = chVTGetSystemTimeX() - TIME_MS2I(1000U);  /* poll link now */
+      continue;
     }
     if (result > 0 && length >= 14U) {
       struct pbuf *p = pbuf_alloc(PBUF_RAW, length, PBUF_POOL);
@@ -585,9 +637,13 @@ static THD_FUNCTION(encnet_thread, arg) {
       ok = enc_probe_phy_status(&status);
       chMtxUnlock(&encnet_mutex);
       if (!ok) {
-        cli_syslog_printf(3U, "ENC28J60 PHY read failed; link disabled");
-        (void)netifapi_netif_set_link_down(&encnet_if);
-        return;
+        cli_syslog_printf(3U, "ENC28J60 PHY read failed; link down until it answers");
+        if (link_up) {
+          (void)netifapi_netif_set_link_down(&encnet_if);
+          link_up = false;
+        }
+        last_link = chVTGetSystemTimeX();
+        continue;
       }
       if (((status & 0x0400U) != 0U) != link_up) {
         err_t err;
@@ -672,17 +728,11 @@ void imx23_enc_cmd_start(BaseSequentialStream *chp, int argc, char *argv[]) {
     return;
   }
   chprintf(chp, "Enabling Ethernet interface...\r\n");
-#if defined(BOARD_IMX23_EVK)
   err = netifapi_netif_set_up(&encnet_if);
   if (err == ERR_OK) err = netifapi_netif_set_link_up(&encnet_if);
   if (err == ERR_OK)
     err = netifapi_netif_common(&encnet_if, imx23_lwip_register_enc_route,
                                 NULL);
-#else
-  err = netifapi_netif_set_default(&encnet_if);
-  if (err == ERR_OK) err = netifapi_netif_set_up(&encnet_if);
-  if (err == ERR_OK) err = netifapi_netif_set_link_up(&encnet_if);
-#endif
   if (err != ERR_OK) {
     chprintf(chp, "Ethernet netif setup failed: %d\r\n", (int)err);
     if (netifapi_netif_remove(&encnet_if) != ERR_OK) {
@@ -699,27 +749,4 @@ void imx23_enc_cmd_start(BaseSequentialStream *chp, int argc, char *argv[]) {
            ip4addr_ntoa_r(&encnet_settings.ip, ip_text, sizeof(ip_text)));
 }
 
-static bool network_cli_ready(BaseSequentialStream *chp) {
-  if (!imx23_lwip_started()) {
-    chprintf(chp, "start usbnet or encnet first\r\n");
-    return false;
-  }
-  return true;
-}
-
-void imx23_enc_cmd_ifconfig(BaseSequentialStream *chp, int argc, char *argv[]) {
-  if (network_cli_ready(chp)) net_shell_cmd_ifconfig(chp, argc, argv);
-}
-
-void imx23_enc_cmd_arp(BaseSequentialStream *chp, int argc, char *argv[]) {
-  if (network_cli_ready(chp)) net_shell_cmd_arp(chp, argc, argv);
-}
-
-void imx23_enc_cmd_ping(BaseSequentialStream *chp, int argc, char *argv[]) {
-  if (network_cli_ready(chp)) net_shell_cmd_ping(chp, argc, argv);
-}
-
-void imx23_enc_cmd_tftp(BaseSequentialStream *chp, int argc, char *argv[]) {
-  if (network_cli_ready(chp)) ramfs_cmd_tftp(chp, argc, argv);
-}
 #endif

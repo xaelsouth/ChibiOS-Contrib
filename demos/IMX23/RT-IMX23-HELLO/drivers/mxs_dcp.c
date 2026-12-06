@@ -61,7 +61,7 @@ static mxs_dcp_desc_t dcp_desc MXS_DCP_DMA_BUF;
 static uint8_t dcp_bounce[MXS_DCP_CHUNK] MXS_DCP_DMA_BUF;
 static uint8_t dcp_bounce2[MXS_DCP_CHUNK] MXS_DCP_DMA_BUF;
 static uint8_t dcp_keybuf[32U] MXS_DCP_DMA_BUF;
-static uint8_t dcp_digest[MXS_DCP_SHA256_LEN] MXS_DCP_DMA_BUF;
+static uint8_t dcp_digest[MXS_DCP_SHA1_LEN] MXS_DCP_DMA_BUF;
 
 /*===========================================================================*/
 /* Module local variables.                                                   */
@@ -157,11 +157,14 @@ int mxs_dcp_init(MXSDCPDriver *dcp) {
   return MXS_DCP_OK;
 }
 
-int mxs_dcp_sha256(MXSDCPDriver *dcp, const uint8_t *in, size_t len,
-                     uint8_t out[MXS_DCP_SHA256_LEN]) {
+int mxs_dcp_sha1(MXSDCPDriver *dcp, const uint8_t *in, size_t len,
+                   uint8_t out[MXS_DCP_SHA1_LEN]) {
   mxs_dcp_desc_t *desc = &dcp_desc;
   int rc;
 
+  if ((IMX23_REG(MXS_DCP_CAPABILITY1) & MXS_DCP_CAP1_SHA1) == 0U) {
+    return MXS_DCP_ERR_UNSUPPORTED;
+  }
   /* Always bounce through .dma memory: with caches on the DCP must not
      read/write the caller's (cacheable) buffers directly. */
   if (len > sizeof(dcp_bounce)) {
@@ -173,7 +176,7 @@ int mxs_dcp_sha256(MXSDCPDriver *dcp, const uint8_t *in, size_t len,
   desc->control0 = MXS_DCP_C0_DECR_SEMAPHORE | MXS_DCP_C0_INTERRUPT |
                     MXS_DCP_C0_ENABLE_HASH | MXS_DCP_C0_HASH_INIT |
                     MXS_DCP_C0_HASH_TERM;
-  desc->control1 = MXS_DCP_C1_HASH_SELECT_SHA256;
+  desc->control1 = MXS_DCP_C1_HASH_SELECT_SHA1;
   desc->source      = (uint32_t)(uintptr_t)dcp_bounce;
   desc->destination = 0U;
   desc->size        = (uint32_t)len;
@@ -181,7 +184,13 @@ int mxs_dcp_sha256(MXSDCPDriver *dcp, const uint8_t *in, size_t len,
 
   rc = dcp_run(dcp, desc);
   if (rc == MXS_DCP_OK) {
-    memcpy(out, dcp_digest, MXS_DCP_SHA256_LEN);
+    unsigned i;
+
+    /* The DCP stores the digest byte-reversed (Linux mxs-dcp does the
+       same swap). */
+    for (i = 0U; i < MXS_DCP_SHA1_LEN; i++) {
+      out[i] = dcp_digest[MXS_DCP_SHA1_LEN - 1U - i];
+    }
   }
   return rc;
 }

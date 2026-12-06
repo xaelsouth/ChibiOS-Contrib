@@ -68,21 +68,18 @@ make -j8 BOARD=IMX233_OLINUXINO_MINI   # or BOARD=IMX23_EVK
 # -> build/<BOARD>/ch.bin  (load at 0x40000000 via bootstream)
 ```
 
-`SHELL_ONLY` now defaults to 1, so the LCD/LVGL/touch code is not compiled.
-TODO: re-enable it later with `SHELL_ONLY=0`.
-
 For the EVK, `make elftosb BOARD=IMX23_EVK` packages the binary together
 with the power and DRAM bootlets as `build/IMX23_EVK/ch.sb`.
 Each build directory has its own dependency files; use a fresh `BUILDDIR`
 when switching from an older build created before this change.
-For shell bring-up without the full display application, use
-`make elftosb BOARD=IMX23_EVK SHELL_ONLY=1`. On the EVK,
-Ethernet starts automatically except when booting from SD; USB starts
-automatically, and NAND is not mounted automatically. This builds
-`build/IMX23_EVK-shell/ch.sb` and exposes the built-in shell commands,
-`devmem`, `fbtest`, `lvgltest`, `pxptest`, `touchstat`, and `adc`. `fbtest`
-displays vertical color bars; `lvgltest` starts the demo UI with CPU rendering,
-without PXP or touch. `pxptest` checks two 32x32 PXP RGB565-to-RGB888
+There is a single application image per board; features follow the board's
+capability macros in `board.h` (`BOARD_HAS_LCD`, `BOARD_HAS_NAND`,
+`BOARD_ENC28J60`). On the EVK, USB RNDIS and telnet (port 23) start
+automatically, Ethernet starts except when booting from SD, and NAND is not
+mounted automatically. The LCD stays off until started from the shell:
+`fbtest` displays vertical color bars; `lvgltest [pxp] [touch]` starts the
+demo UI (CPU rendering unless `pxp` is given) with the PWM backlight at 50%,
+adjustable with `backlight <0-100>`. `pxptest` checks two 32x32 PXP RGB565-to-RGB888
 conversions against expected pixels in separate DMA-coherent buffers. It
 passed with MMU and caches enabled, including while LCDIF and the CPU-rendered
 LVGL UI were active. `lvgltest pxp` uses PXP for LVGL flushes and animates
@@ -258,7 +255,7 @@ An experimental **inspection-only** GDB connection is available on the EVK.
 Build and flash the opt-in image, keeping its ELF for symbols:
 
 ```sh
-make -C RT-IMX23-HELLO -j8 BOARD=IMX23_EVK SHELL_ONLY=1 \
+make -C RT-IMX23-HELLO -j8 BOARD=IMX23_EVK \
   GDB_USB_INSPECT=1 BUILDDIR=build/gdb-running-rx elftosb
 ```
 
@@ -301,7 +298,7 @@ transport owns its endpoint.
 Experimental execution control is separately enabled with:
 
 ```sh
-make -C RT-IMX23-HELLO -j8 BOARD=IMX23_EVK SHELL_ONLY=1 \
+make -C RT-IMX23-HELLO -j8 BOARD=IMX23_EVK \
   GDB_USB_INSPECT=1 GDB_USB_EXECUTE=1 \
   BUILDDIR=build/gdb-execute-eval2 elftosb
 ```
@@ -405,8 +402,8 @@ Scrubbing can permanently lose factory bad-block information.
 The EVK shell uses FatFs over Dhara for a disposable NAND volume. Extract
 `os/various/dhara-0e083ded62b9.zip` into `os/various` before building;
 the archive is pinned to commit `0e083ded62b911dc1eca1ee99176342541af95c5`.
-FatFs must also be extracted as described above. The default EVK shell build
-enables this integration; use `NAND_DHARA=0` to omit it.
+FatFs must also be extracted as described above. The EVK build always
+includes this integration (`BOARD_HAS_NAND`).
 The host `testhal/IMX23/NAND` test target also runs the Dhara tests and
 requires the extracted Dhara, FatFs and LittleFS sources.
 

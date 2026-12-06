@@ -108,7 +108,7 @@ static inline void uart_clear_errors(SIODriver *siop, uint32_t e) {
   if (siop->siotype == IMX23_SIO_DUART)
     pl011(siop)->ICR = e;
   else
-    auart(siop)->INTR = e;   /* write-1-to-clear */
+    auart(siop)->STAT = e;   /* written back to clear (as Linux mxs-auart) */
 }
 
 /* Raw event bits: RX / TX / RT. */
@@ -137,9 +137,11 @@ static inline void uart_clear_events(SIODriver *siop, uint32_t rx, uint32_t tx,
     pl011(siop)->ICR = rx | tx | rt | err;
   }
   else {
-    auart(siop)->INTR = rx | tx | rt;    /* status bits are write-1-to-clear */
+    /* INTR status bits are cleared through the CLR alias; a plain write
+       would set them and drop every interrupt enable. */
+    IMX23_REG((uint32_t)(uintptr_t)&auart(siop)->INTR + 8U) = rx | tx | rt;
     if (err != 0U) {
-      auart(siop)->INTR = err;
+      auart(siop)->STAT = err;
     }
   }
 }
@@ -291,15 +293,25 @@ msg_t sio_lld_start(SIODriver *siop) {
     uint32_t clk = IMX23_DUART_CLK_HZ;
     uint32_t div = (clk * 32U + baud / 2U) / baud;   /* DIVINT/DIVFRAC form */
 
-    u->CTRL0 = IMX23_AUART_CTRL0_SFTRST;
-    while ((u->CTRL0 & IMX23_AUART_CTRL0_SFTRST) != 0U) {
+    /* Release reset and clock gate as Linux mxs_auart_reset_deassert()
+       does. Not the full assert sequence: waiting for CLKGATE to assert
+       after SFTRST is unbounded here (called with interrupts locked) and
+       Linux avoids it for the AUART. All waits are bounded. */
+    {
+      uint32_t ctrl0 = (uint32_t)(uintptr_t)&u->CTRL0;
+      unsigned n;
+
+      IMX23_REG_CLR(ctrl0, IMX23_AUART_CTRL0_SFTRST);
+      for (n = 0U; (n < 100000U) &&
+                   ((IMX23_REG(ctrl0) & IMX23_AUART_CTRL0_SFTRST) != 0U); n++) {
+      }
+      IMX23_REG_CLR(ctrl0, IMX23_AUART_CTRL0_CLKGATE);
     }
-    IMX23_REG((uint32_t)(uintptr_t)&u->CTRL0 + 8U) = IMX23_AUART_CTRL0_CLKGATE;
 
     u->LINECTRL = framecfg |
                   IMX23_AUART_LINECTRL_BAUD_DIVINT(div >> 6) |
                   IMX23_AUART_LINECTRL_BAUD_DIVFRAC(div & 0x3FU);
-    u->INTR = 0x7FFU;    /* clear all status bits */
+    u->INTR = 0U;        /* no pending status, all enables off */
     u->CTRL2 = IMX23_AUART_CTRL2_UARTEN | IMX23_AUART_CTRL2_TXE |
                IMX23_AUART_CTRL2_RXE;
     uart_set_mask(siop, IMX23_PL011_RIS_RX | IMX23_PL011_RIS_RT);
@@ -307,9 +319,13 @@ msg_t sio_lld_start(SIODriver *siop) {
 
   {
     unsigned irq = uart_irq(siop);
-    bool (*h)(void) = (siop->siotype == IMX23_SIO_DUART) ? IMX23_DUART_IRQHandler :
-                       (siop->siotype == IMX23_SIO_AUART0) ? IMX23_AUART0_IRQHandler :
-                                                              IMX23_AUART1_IRQHandler;
+    bool (*h)(void) = IMX23_DUART_IRQHandler;
+#if IMX23_SIO_USE_AUART0 == TRUE
+    if (siop->siotype == IMX23_SIO_AUART0) h = IMX23_AUART0_IRQHandler;
+#endif
+#if IMX23_SIO_USE_AUART1 == TRUE
+    if (siop->siotype == IMX23_SIO_AUART1) h = IMX23_AUART1_IRQHandler;
+#endif
     icoll_register_handler(irq, h);
     icoll_irq_set_priority(irq, 2U);
     icoll_irq_enable(irq);
@@ -336,8 +352,7 @@ void sio_lld_stop(SIODriver *siop) {
     else {
       imx23_auart_t *u = auart(siop);
       u->CTRL2 = 0U;
-      uart_set_mask(siop, 0U);
-      u->INTR = 0x7FFU;
+      u->INTR = 0U;
     }
     icoll_irq_disable(uart_irq(siop));
   }
@@ -539,6 +554,11 @@ void sio_lld_serve_interrupt(SIODriver *siop) {
       uint32_t err = uart_errors(siop);
       uart_clear_errors(siop, err);
       __sio_wakeup_errors(siop);
+      /* AUART: STAT error bits describe the RX FIFO, not an interrupt
+         source; RXIS/RTIS must still be acknowledged here or the IRQ
+         re-fires forever (e.g. break on an idle-low RX line). */
+      rx = (siop->siotype == IMX23_SIO_DUART) ? IMX23_PL011_RIS_RX : IMX23_AUART_INTR_RXIS;
+      rt = (siop->siotype == IMX23_SIO_DUART) ? IMX23_PL011_RIS_RT : IMX23_AUART_INTR_RTIS;
     }
     else {
       if ((events & SIO_EV_RXNOTEMPY) != 0U) {

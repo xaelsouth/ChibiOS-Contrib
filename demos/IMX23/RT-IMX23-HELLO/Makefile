@@ -25,17 +25,6 @@ PROJECT = ch
 # The board's board.h defines IMX23_RAM_SIZE, which sizes the memory map.
 #BOARD ?= IMX233_OLINUXINO_MINI
 BOARD ?= IMX23_EVK
-# TODO: re-enable the LCD/LVGL/touch build (SHELL_ONLY=0) once NAND bring-up
-# is done; it is off by default for now.
-SHELL_ONLY ?= 1
-ifeq ($(BOARD)-$(SHELL_ONLY),IMX23_EVK-1)
-NAND_DHARA ?= 1
-endif
-ifeq ($(NAND_DHARA),1)
-ifneq ($(BOARD)-$(SHELL_ONLY),IMX23_EVK-1)
-$(error NAND_DHARA requires BOARD=IMX23_EVK SHELL_ONLY=1)
-endif
-endif
 ifeq ($(GDB_USB_EXECUTE),1)
 ifneq ($(GDB_USB_INSPECT),1)
 $(error GDB_USB_EXECUTE requires GDB_USB_INSPECT=1)
@@ -109,8 +98,7 @@ ALLCSRC += $(MBEDTLS)/library/sha256.c $(MBEDTLS)/library/platform_util.c
 ALLINC += $(MBEDTLS)/include
 
 # Optional network services.
-ALLCSRC += $(CHIBIOS_CONTRIB)/os/various/cli/telnetd.c \
-           $(CHIBIOS_CONTRIB)/os/various/cli/sio_sio.c
+ALLCSRC += $(CHIBIOS_CONTRIB)/os/various/cli/telnetd.c
 
 # CLI command collections (os/various/cli): cli helpers, devmem, plus the
 # lwIP net shell commands (ifconfig, ping, ...).
@@ -118,17 +106,15 @@ include $(CHIBIOS_CONTRIB)/os/various/cli/cli.mk
 ALLCSRC += $(CHIBIOS_CONTRIB)/os/various/cli/net_shell.c \
            $(CHIBIOS_CONTRIB)/os/various/cli/syslog.c
 
-ifeq ($(BOARD),IMX23_EVK)
-ifeq ($(SHELL_ONLY),1)
+# Board feature sources. Keep in step with the BOARD_HAS_* / BOARD_ENC28J60
+# capability macros in the board's board.h, which gate the C code.
+# FatFs: RAM filesystem (all boards) and the Dhara NAND volume.
 ALLCSRC += $(CHIBIOS)/ext/fatfs/source/ff.c \
            $(CHIBIOS)/ext/fatfs/source/ffunicode.c
 ALLINC += $(CHIBIOS)/ext/fatfs/source
-endif
-endif
 
-# LVGL + i.MX23 LCDIF/PXP port layer (EVK has the 4.3" LCD; the LVGL port
-# layer itself is demo-local, see lvgl/).
 ifeq ($(BOARD),IMX23_EVK)
+# LVGL + i.MX23 LCDIF/PXP port layer (demo-local, see lvgl/).
 include $(CHIBIOS_CONTRIB)/os/various/lvgl_bindings/lvgl.mk
 include lvgl/lvgl.mk
 endif
@@ -157,7 +143,7 @@ CSRC = $(ALLCSRC) \
        settings.c \
        $(CHIBIOS_CONTRIB)/os/various/ramdisk.c
 
-ifeq ($(NAND_DHARA),1)
+ifeq ($(BOARD),IMX23_EVK)
 include $(CHIBIOS_CONTRIB)/os/various/dhara_bindings/dhara.mk
 include $(CHIBIOS_CONTRIB)/os/various/dhara_bindings/dhara_fatfs.mk
 CSRC += nand_dhara.c fatfs_shell.c
@@ -275,7 +261,6 @@ CWARN = -Wall -Wextra -Wundef -Wstrict-prototypes
 CPPWARN = -Wall -Wextra -Wundef
 # mbedTLS config for the RAM filesystem SHA-256 command.
 UDEFS = -DSHELL_CMD_TEST_ENABLED=FALSE -DUSE_TLSF_HEAP=1 -DMBEDTLS_CONFIG_FILE=\"cfg/mbedtls_config.h\"
-UDEFS += -DIMX23_HELLO_SHELL_ONLY=$(SHELL_ONLY)
 ifeq ($(USB_MSC),1)
 UDEFS += -DUSB_RNDIS_USE_MSC=TRUE
 endif
@@ -283,9 +268,7 @@ endif
 ifeq ($(MMU),0)
 UDEFS += -DIMX23_MMU_ENABLE=0
 endif
-ifeq ($(NAND_DHARA),1)
-UDEFS += -DNAND_DHARA=1 -DTELNETD_STACKSIZE=8192U
-endif
+UDEFS += -DTELNETD_STACKSIZE=8192U
 UDEFS += -DSHELL_USE_HISTORY=TRUE -DSHELL_USE_ESC_SEQ=TRUE -DSHELL_MAX_ARGUMENTS=6 -DSHELL_USE_COMPLETION=TRUE
 ifeq ($(BOOT_TRACE),1)
 UDEFS += -DIMX23_BOOT_TRACE=1
@@ -312,11 +295,7 @@ RULESPATH = $(CHIBIOS)/os/common/startup/ARM/compilers/GCC
 
 # BUILDDIR is normally set by rules.mk; define it early for LDSCRIPT below.
 ifeq ($(BUILDDIR),)
-ifeq ($(SHELL_ONLY),1)
-  BUILDDIR = build/$(BOARD)-shell
-else
   BUILDDIR = build/$(BOARD)
-endif
 endif
 
 DEPDIR = $(BUILDDIR)/.dep

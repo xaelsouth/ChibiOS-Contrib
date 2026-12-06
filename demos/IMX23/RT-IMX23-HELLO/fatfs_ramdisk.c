@@ -17,12 +17,11 @@
 #include "hal.h"
 #include "board.h"
 
-#if defined(BOARD_IMX23_EVK) && defined(BOARD_ENC28J60) && IMX23_HELLO_SHELL_ONLY
 
 #include "ff.h"
 #include "diskio.h"
 #include "ramdisk.h"
-#if defined(NAND_DHARA)
+#if defined(BOARD_HAS_NAND)
 #include "nand_dhara.h"
 #include "dhara_fatfs.h"
 #endif
@@ -30,7 +29,7 @@
 extern RamDisk ramfs_disk;
 
 DSTATUS disk_status(BYTE drive) {
-#if defined(NAND_DHARA)
+#if defined(BOARD_HAS_NAND)
   if (drive == 1U) {
     return dhara_fatfs_status(nand_dhara_binding());
   }
@@ -51,7 +50,7 @@ static bool valid_range(LBA_t sector, UINT count) {
 }
 
 DRESULT disk_read(BYTE drive, BYTE *buffer, LBA_t sector, UINT count) {
-#if defined(NAND_DHARA)
+#if defined(BOARD_HAS_NAND)
   if (drive == 1U) {
     return dhara_fatfs_read(nand_dhara_binding(), buffer, sector, count);
   }
@@ -65,7 +64,7 @@ DRESULT disk_read(BYTE drive, BYTE *buffer, LBA_t sector, UINT count) {
 
 DRESULT disk_write(BYTE drive, const BYTE *buffer, LBA_t sector, UINT count) {
   DSTATUS status;
-#if defined(NAND_DHARA)
+#if defined(BOARD_HAS_NAND)
   if (drive == 1U) {
     return dhara_fatfs_write(nand_dhara_binding(), buffer, sector, count);
   }
@@ -80,7 +79,7 @@ DRESULT disk_write(BYTE drive, const BYTE *buffer, LBA_t sector, UINT count) {
 }
 
 DRESULT disk_ioctl(BYTE drive, BYTE cmd, void *buffer) {
-#if defined(NAND_DHARA)
+#if defined(BOARD_HAS_NAND)
   if (drive == 1U) {
     return dhara_fatfs_ioctl(nand_dhara_binding(), cmd, buffer);
   }
@@ -113,4 +112,3 @@ DRESULT disk_ioctl(BYTE drive, BYTE cmd, void *buffer) {
   }
 }
 
-#endif

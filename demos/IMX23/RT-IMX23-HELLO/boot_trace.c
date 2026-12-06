@@ -15,7 +15,7 @@
 */
 
 #include "hal.h"
-#if defined(BOARD_IMX23_EVK)
+#if defined(BOARD_HAS_LCD)
 #include "imx23_lvgl.h"
 #include "mxs_pxp.h"
 #endif
@@ -112,11 +112,7 @@ msg_t __wrap_sioStart(SIODriver *siop, const SIOConfig *config) {
   return result;
 }
 
-#if defined(BOARD_IMX23_EVK)
-void boot_trace_mark(uint32_t c) {
-  trace_char(c);
-}
-
+#if defined(BOARD_HAS_LCD)
 void __real_imx23_lvgl_init(imx23_lvgl_t *lp, const mxs_lcdif_timing_t *timing,
                             void *fb, void *buf, uint32_t pixels, bool use_pxp);
 void __wrap_imx23_lvgl_init(imx23_lvgl_t *lp, const mxs_lcdif_timing_t *timing,

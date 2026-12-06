@@ -27,30 +27,24 @@
 #include "imx23_mem.h"
 
 #include "imx23_clock.h"
+#include "imx23_lradc.h"
 #include "mxs_audioout.h"
 #include "tlsf_bindings.h"
 #include "devmem.h"
 #include "syslog.h"
 
-#if !defined(IMX23_HELLO_SHELL_ONLY)
-#define IMX23_HELLO_SHELL_ONLY 0
-#endif
-
-#if defined(BOARD_ENC28J60)
-#include "hal_mac.h"
-#include "encnet.h"
 #include "ramfs.h"
 #include "settings.h"
+#if defined(BOARD_ENC28J60)
+#include "encnet.h"
 #endif
 
-#if HAL_USE_USB
 #include "usb_rndis.h"
 #include "usb_net_lwip.h"
 #if USB_RNDIS_USE_MSC
 #include "usb_msc_luns.h"
-#if !defined(NAND_DHARA) || !defined(BOARD_IMX23_EVK) || \
-    !defined(BOARD_ENC28J60) || !IMX23_HELLO_SHELL_ONLY
-#error "USB mass storage requires the shell-only i.MX23 EVK with NAND_DHARA"
+#if !defined(BOARD_HAS_NAND)
+#error "USB mass storage requires NAND"
 #endif
 #if defined(GDB_USB_INSPECT)
 #error "GDB_USB_INSPECT requires USB serial, not mass storage"
@@ -59,12 +53,10 @@
 #include "lwip_start.h"
 #include "telnetd.h"
 #include "net_shell.h"
-#include "sio_sio.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/netifapi.h"
-#endif
 
-#if defined(BOARD_IMX23_EVK)
+#if defined(BOARD_HAS_LCD)
 #include "mxs_lcdif.h"
 #include "mxs_pxp.h"
 #include "imx23_lradc.h"
@@ -124,14 +116,18 @@ static void cmd_freq(BaseSequentialStream *chp, int argc, char *argv[]) {
 
   if (argc == 0) {
     unsigned i;
-    chprintf(chp, "current profile: %u, CPU = " MHZ_FMT "\r\n",
-             imx23_clock_current_profile(),
-             MHZ_ARGS(imx23_clock_cpu_hz()));
+    uint32_t ref = imx23_clock_ref_cpu_hz();
+
+    chprintf(chp, "current profile: %u, CPU = " MHZ_FMT ", HBUS = " MHZ_FMT
+             ", VDDD = %lu mV\r\n", imx23_clock_current_profile(),
+             MHZ_ARGS(imx23_clock_cpu_hz()), MHZ_ARGS(imx23_clock_hbus_hz()),
+             (unsigned long)imx23_clock_vddd_mV());
     for (i = 0U; i < IMX23_CLOCK_PROFILE_COUNT; i++) {
-      chprintf(chp, "  %u: CPU=" MHZ_FMT " HBUS=" MHZ_FMT " VDDD=%u mV\r\n", i,
-               MHZ_ARGS(IMX23_PLL0_HZ / imx23_clock_profiles[i].div_cpu),
-               MHZ_ARGS(IMX23_PLL0_HZ / imx23_clock_profiles[i].div_hbus),
-               (unsigned)imx23_clock_profiles[i].vddd_mV);
+      uint32_t cpu = ref / imx23_clock_profiles[i].div_cpu;
+
+      chprintf(chp, "  %u: CPU=" MHZ_FMT " HBUS=" MHZ_FMT " VDDD=%lu mV\r\n", i,
+               MHZ_ARGS(cpu), MHZ_ARGS(cpu / imx23_clock_profiles[i].div_hbus),
+               (unsigned long)imx23_clock_profile_vddd_mV(i));
     }
     return;
   }
@@ -139,6 +135,106 @@ static void cmd_freq(BaseSequentialStream *chp, int argc, char *argv[]) {
   unsigned p = (unsigned)atoi(argv[0]);
   uint32_t hz = imx23_clock_set_profile(p);
   log_line("freq -> profile %u, CPU = " MHZ_FMT, p, MHZ_ARGS(hz));
+}
+
+#if IMX23_SIO_USE_AUART0 == TRUE
+/*
+ * "uart loop|echo [s]|send <text>" - application UART (SIOD2, 115200 8N1).
+ * loop: internal loopback (CTRL2.LBE), no wiring needed.
+ */
+static const SIOConfig app_uart_cfg = {
+  .baud = 115200U,
+};
+
+static void cmd_uart(BaseSequentialStream *chp, int argc, char *argv[]) {
+  BaseChannel *ch = (BaseChannel *)&SIOD2;
+  imx23_auart_t *u = IMX23_AUART0;
+  uint8_t tx[64], rx[64];
+  size_t n, got;
+  unsigned i;
+
+  if (argc < 1) {
+    chprintf(chp, "usage: uart loop|echo [seconds]|send <text>\r\n");
+    return;
+  }
+  if (SIOD2.state != SIO_READY) {
+    (void)sioStart(&SIOD2, &app_uart_cfg);
+  }
+
+  if (strcmp(argv[0], "loop") == 0) {
+    for (i = 0U; i < sizeof(tx); i++) {
+      tx[i] = (uint8_t)(i * 37U + 1U);
+    }
+    IMX23_REG_SET((uint32_t)(uintptr_t)&u->CTRL2, IMX23_AUART_CTRL2_LBE);
+    while (chnReadTimeout(ch, rx, sizeof(rx), TIME_IMMEDIATE) > 0U) {
+    }
+    /* Chunks smaller than the 16-byte RX FIFO: nothing reads RX while
+       the write blocks, so a single 64-byte write would overrun it. */
+    for (n = 0U, got = 0U; n < sizeof(tx); n += 8U) {
+      if (chnWriteTimeout(ch, &tx[n], 8U, TIME_MS2I(100)) != 8U) {
+        break;
+      }
+      got += chnReadTimeout(ch, &rx[got], 8U, TIME_MS2I(100));
+    }
+    IMX23_REG_CLR((uint32_t)(uintptr_t)&u->CTRL2, IMX23_AUART_CTRL2_LBE);
+    chprintf(chp, "uart loopback: sent %u, received %u, %s\r\n",
+             (unsigned)n, (unsigned)got,
+             (n == sizeof(tx) && got == sizeof(tx) &&
+              memcmp(tx, rx, sizeof(tx)) == 0) ? "OK" : "FAILED");
+    return;
+  }
+
+  if (strcmp(argv[0], "send") == 0 && argc >= 2) {
+    for (i = 1U; i < (unsigned)argc; i++) {
+      (void)chnWriteTimeout(ch, (const uint8_t *)argv[i], strlen(argv[i]),
+                            TIME_MS2I(1000));
+      (void)chnWriteTimeout(ch, (const uint8_t *)((i + 1U < (unsigned)argc) ?
+                            " " : "\r\n"), (i + 1U < (unsigned)argc) ? 1U : 2U,
+                            TIME_MS2I(1000));
+    }
+    chprintf(chp, "uart: sent\r\n");
+    return;
+  }
+
+  if (strcmp(argv[0], "echo") == 0) {
+    unsigned secs = (argc >= 2) ? (unsigned)atoi(argv[1]) : 10U;
+    systime_t start = chVTGetSystemTimeX();
+    unsigned long count = 0U;
+
+    chprintf(chp, "uart: echoing for %u s\r\n", secs);
+    while (chVTTimeElapsedSinceX(start) < TIME_S2I(secs)) {
+      got = chnReadTimeout(ch, rx, sizeof(rx), TIME_MS2I(50));
+      if (got > 0U) {
+        (void)chnWriteTimeout(ch, rx, got, TIME_MS2I(1000));
+        count += got;
+      }
+    }
+    chprintf(chp, "uart: echoed %lu bytes\r\n", count);
+    return;
+  }
+  chprintf(chp, "usage: uart loop|echo [seconds]|send <text>\r\n");
+}
+#endif
+
+/*
+ * "temperature" - on-die temperature sensor (LRADC channels 8/9).
+ */
+static void cmd_temperature(BaseSequentialStream *chp, int argc, char *argv[]) {
+  int32_t mc;
+  uint32_t mag;
+
+  (void)argv;
+  if (argc != 0) {
+    chprintf(chp, "usage: temperature\r\n");
+    return;
+  }
+  if (imx23_lradc_read_temp(&mc, NULL) != MSG_OK) {
+    chprintf(chp, "temperature: LRADC conversion failed\r\n");
+    return;
+  }
+  mag = (uint32_t)((mc < 0) ? -mc : mc) + 5U;   /* round to 0.01 */
+  chprintf(chp, "%s%lu.%02lu degC\r\n", (mc < 0) ? "-" : "",
+           (unsigned long)(mag / 1000U), (unsigned long)((mag % 1000U) / 10U));
 }
 
 static void cmd_mmustat(BaseSequentialStream *chp, int argc, char *argv[]) {
@@ -161,7 +257,7 @@ static void cmd_mmustat(BaseSequentialStream *chp, int argc, char *argv[]) {
            (unsigned long)(uintptr_t)__dma_end__);
 }
 
-#if defined(BOARD_IMX23_EVK)
+#if defined(BOARD_HAS_LCD)
 /*
  * LCD framebuffer (XRGB8888) and test pattern.
  */
@@ -287,7 +383,6 @@ static void lcd_power_on(void) {
   chThdSleepMilliseconds(100);
 }
 
-#if IMX23_HELLO_SHELL_ONLY
 static bool lcd_test_started;
 static bool lvgl_test_started;
 
@@ -400,13 +495,21 @@ static void lvgl_test_animate(lv_timer_t *timer) {
 }
 
 static void cmd_lvgltest(BaseSequentialStream *chp, int argc, char *argv[]) {
-  bool touch = (argc == 1) && (strcmp(argv[0], "touch") == 0);
-  bool pxp = (argc == 1) && (strcmp(argv[0], "pxp") == 0);
+  bool touch = false, pxp = false;
   lv_obj_t *slider;
+  int i;
 
-  if ((argc != 0) && !touch && !pxp) {
-    chprintf(chp, "usage: lvgltest [touch|pxp]\r\n");
-    return;
+  for (i = 0; i < argc; i++) {
+    if (strcmp(argv[i], "touch") == 0) {
+      touch = true;
+    }
+    else if (strcmp(argv[i], "pxp") == 0) {
+      pxp = true;
+    }
+    else {
+      chprintf(chp, "usage: lvgltest [pxp] [touch]\r\n");
+      return;
+    }
   }
 
   if (lvgl_test_started) {
@@ -417,9 +520,12 @@ static void cmd_lvgltest(BaseSequentialStream *chp, int argc, char *argv[]) {
   lcd_power_on();
   imx23_lvgl_init(&lvgl1, &lcd_timing, lcd_fb, lvgl_draw_buf,
                   IMX23_LCD_WIDTH * 40U, pxp);
-  palSetPad(BOARD_BACKLIGHT_PORT, BOARD_BACKLIGHT_PAD);
-  palSetPadMode(BOARD_BACKLIGHT_PORT, BOARD_BACKLIGHT_PAD,
-                PAL_MODE_OUTPUT_PUSHPULL);
+  mxs_lcdif_set_vsync_callback(lcd_vsync_cb);
+  /* Backlight: PWM2 on GPIO_1_28, 50% ("backlight" adjusts it). */
+  imx23_iomux_set_pad(1U, 28U, 0U, 0x4U);
+  pwmStart(&PWMD1, &pwm_backlight_cfg);
+  pwmEnableChannel(&PWMD1, BOARD_BACKLIGHT_PWM_CHANNEL,
+                   BOARD_BACKLIGHT_PWM_PERIOD / 2U);
   slider = lvgl_ui_init();
   if (pxp) {
     lv_timer_create(lvgl_test_animate, 150U, slider);
@@ -531,11 +637,14 @@ static void cmd_touchcal(BaseSequentialStream *chp, int argc, char *argv[]) {
            (long)tc.cal.a, (long)tc.cal.b, (long)tc.cal.c,
            (long)tc.cal.d, (long)tc.cal.e, (long)tc.cal.f);
 }
-#endif
 
 static void cmd_backlight(BaseSequentialStream *chp, int argc, char *argv[]) {
   unsigned pct;
 
+  if (!lvgl_test_started) {
+    chprintf(chp, "start lvgltest first\r\n");
+    return;
+  }
   if (argc == 0) {
     chprintf(chp, "usage: backlight <0-100>\r\n");
     return;
@@ -548,9 +657,9 @@ static void cmd_backlight(BaseSequentialStream *chp, int argc, char *argv[]) {
                    (pwmcnt_t)((BOARD_BACKLIGHT_PWM_PERIOD * pct) / 100U));
   log_line("backlight -> %u%%", pct);
 }
-#endif /* BOARD_IMX23_EVK */
+#endif /* BOARD_HAS_LCD */
 
-#if defined(BOARD_IMX23_EVK)
+#if defined(BOARD_HAS_LCD)
 /*
  * "pxp" - blit the top half of the framebuffer onto the bottom half
  * through the PXP (exercises the mem2mem path used for LVGL flushes).
@@ -565,6 +674,11 @@ static void cmd_pxp(BaseSequentialStream *chp, int argc, char *argv[]) {
     chprintf(chp, "PXP is owned by LVGL\r\n");
     return;
   }
+  if (!lcd_test_started && !lvgl_test_started) {
+    chprintf(chp, "start fbtest or lvgltest first\r\n");
+    return;
+  }
+  mxs_pxp_init();
 
   memset(&job, 0, sizeof(job));
   job.src     = &lcd_fb[0];
@@ -582,7 +696,7 @@ static void cmd_pxp(BaseSequentialStream *chp, int argc, char *argv[]) {
 }
 #endif
 
-#if defined(BOARD_IMX23_EVK)
+#if defined(BOARD_HAS_LCD)
 /* "adc <pad 0-7>" - single LRADC conversion; "adc touch" - raw touch x/y. */
 static void cmd_adc(BaseSequentialStream *chp, int argc, char *argv[]) {
 
@@ -692,7 +806,7 @@ static void cmd_keypad(BaseSequentialStream *chp, int argc, char *argv[]) {
   }
   chprintf(chp, "keypad: %c\r\n", k != 0 ? k : '-');
 }
-#endif /* BOARD_IMX23_EVK */
+#endif /* BOARD_HAS_LCD */
 
 /*
  * "tone [hz] [ms]" - play a sine wave on the mxs-builtin DAC (44100 Hz,
@@ -762,64 +876,15 @@ static void cmd_tone(BaseSequentialStream *chp, int argc, char *argv[]) {
   log_line("tone %u Hz %u ms %s", hz, ms, (msg == MSG_OK) ? "done" : "FAILED");
 }
 
-#if defined(BOARD_ENC28J60)
-
-/*
- * ENC28J60 on SSP0 (SPID1), CS = GPIO pad from board.h.
- */
-static const SPIConfig enc_spi_cfg = {
-  .ssport = GPIOB,                 /* BOARD_ENC28J60_CS_BANK -> GPIOB (bank1) */
-  .sspad  = BOARD_ENC28J60_CS_PIN,
-  .clock  = BOARD_ENC28J60_SPI_CLK_HZ,
-  .mode   = 0U,                    /* SPI mode 0 */
-};
-
-static const ETHSPIConfig eth_spi_cfg = {
-  .driver             = &SPID1,    /* SSP0 */
-  .config             = &enc_spi_cfg,
-  .reset_trc_delay_ms = 1U,
-  .reset_tpl_delay_ms = 10U,
-  .reset_line         = PAL_LINE(GPIOB, BOARD_ENC28J60_RESET_PIN),
-#if ETH_USE_CALLBACKS == TRUE
-  .irq_line           = PAL_LINE(GPIOC, BOARD_ENC28J60_IRQ_PIN),
-#endif
-};
-
-static const ETHPhyConfig eth_phy_cfg = {
-  .conf_by = ETH_PHY_CONF_BY_SW,
-  .mode    = ETH_PHY_MODE_AUTO,
-  .speed   = ETH_PHY_SPEED_100,
-  .duplex  = ETH_PHY_DUPLEX_FULL,
-};
-
-MACDriver ETHD1 = {
-  .spi_config = &eth_spi_cfg,
-  .phy_config = &eth_phy_cfg,
-};
-
-static const uint8_t mac_addr[6] = { 0x02U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U };
-
-static const MACConfig mac_cfg = {
-  .mac_address = mac_addr,
-};
-
-static void cmd_mac(BaseSequentialStream *chp, int argc, char *argv[]) {
-  (void)argc; (void)argv;
-  chprintf(chp, "ENC28J60 link: %s\r\n",
-           mac_lld_poll_link_status(&ETHD1) ? "UP" : "DOWN");
-}
-#endif /* BOARD_ENC28J60 */
 
 #include "mxs_dcp.h"
 
-#if defined(BOARD_IMX23_EVK)
+#if defined(BOARD_HAS_NAND)
 #include "imx23_gpmi_nand.h"
 #include "imx23_romboot.h"
-#if defined(NAND_DHARA)
 #include "nand_dhara.h"
 #include "fatfs_shell.h"
 #include "ff.h"
-#endif
 
 static bool nand_ready;
 static imx23_romboot_t romboot IMX23_DMA_BUF;   /* page_buf is DMA-shared */
@@ -837,7 +902,6 @@ static int nand_ensure(void) {
   return IMX23_NAND_OK;
 }
 
-#if defined(NAND_DHARA)
 static FATFS dhara_fs;
 static uint8_t dhara_format_buffer[NAND_DHARA_SECTOR_SIZE];
 static bool dhara_fs_mounted;
@@ -995,7 +1059,6 @@ static void cmd_dhara(BaseSequentialStream *chp, int argc, char *argv[]) {
   chMtxUnlock(nand_dhara_mutex());
 }
 
-#if defined(BOARD_ENC28J60)
 static void cmd_fs(BaseSequentialStream *chp, const char *command,
                    int argc, char *argv[]) {
   chMtxLock(nand_dhara_mutex());
@@ -1022,22 +1085,13 @@ FS_COMMAND(rm)
 FS_COMMAND(cat)
 FS_COMMAND(mv)
 #undef FS_COMMAND
-#endif
-#endif
 
-#if IMX23_HELLO_SHELL_ONLY && defined(BOARD_ENC28J60)
-#if !defined(NAND_DHARA)
-#include "ff.h"
-#endif
 static void cmd_sha256sum(BaseSequentialStream *chp, int argc, char *argv[]) {
-#if defined(NAND_DHARA)
   char path[FATFS_SHELL_PATH_MAX];
-#endif
   if (argc != 1) {
     chprintf(chp, "usage: sha256sum ram:<name>|nand:<name>\r\n");
     return;
   }
-#if defined(NAND_DHARA)
   chMtxLock(nand_dhara_mutex());
 #if USB_RNDIS_USE_MSC
   if (usb_msc_luns_owned()) {
@@ -1049,22 +1103,7 @@ static void cmd_sha256sum(BaseSequentialStream *chp, int argc, char *argv[]) {
   if (fatfs_shell_path(chp, argv[0], path, dhara_fs_mounted))
     ramfs_sha256sum(chp, path, argv[0]);
   chMtxUnlock(nand_dhara_mutex());
-#else
-  if (strncmp(argv[0], "ram:", 4U) == 0 && ramfs_ensure(chp)) {
-    char path[FF_MAX_LFN + 4U];
-    if (strlen(argv[0] + 4) > FF_MAX_LFN || strchr(argv[0] + 4, '/') != NULL ||
-        strchr(argv[0] + 4, ':') != NULL || strchr(argv[0] + 4, '\\') != NULL) {
-      chprintf(chp, "sha256sum: invalid name\r\n");
-      return;
-    }
-    memcpy(path, "0:/", 3U);
-    strcpy(path + 3, argv[0] + 4);
-    ramfs_sha256sum(chp, path, argv[0]);
-  }
-  else chprintf(chp, "sha256sum: use a ram: name\r\n");
-#endif
 }
-#endif
 
 static void hexdump(BaseSequentialStream *chp, const uint8_t *p, uint32_t len) {
   uint32_t i;
@@ -1087,6 +1126,8 @@ static void hexdump(BaseSequentialStream *chp, const uint8_t *p, uint32_t len) {
 /* U-Boot-style: nand info | nand erase <block> |
    nand read <addr> <block> <page> [len] [raw] |
    nand write <addr> <block> <page> [len] [raw]                        */
+/* bootwrite reads its image from the RAM filesystem (ramfs.c). */
+
 static void cmd_nand(BaseSequentialStream *chp, int argc, char *argv[]) {
   const imx23_nand_geo_t *g;
   int rc;
@@ -1099,7 +1140,9 @@ static void cmd_nand(BaseSequentialStream *chp, int argc, char *argv[]) {
   g = imx23_nand_geo(&IMX23NAND1);
 
   if (argc < 1) {
-    chprintf(chp, "usage: nand info|erase <blk>|eraseall|scrub yes|scrub full yes|scrub <blk> [full]|markbad <blk>|read <addr> <blk> <page> [len] [raw]|write <addr> <blk> <page> [len] [raw]|bootwrite <ramfs .sb file> [slot 0|1]|bootslot <0|1> <sectors>\r\n");
+    chprintf(chp, "usage: nand info|erase <blk>|eraseall|scrub yes|scrub full yes|scrub <blk> [full]|markbad <blk>|read <addr> <blk> <page> [len] [raw]|write <addr> <blk> <page> [len] [raw]|"
+             "bootwrite <ramfs .sb file> [slot 0|1]|"
+             "bootslot <0|1> <sectors>\r\n");
     return;
   }
 
@@ -1333,7 +1376,7 @@ static void cmd_nand(BaseSequentialStream *chp, int argc, char *argv[]) {
     uint32_t len   = (argc >= 5) ? (uint32_t)strtoul(argv[4], NULL, 0)
                                   : g->page_size;
     int raw = 0;
-    uint32_t i, done = 0U;
+    uint32_t done = 0U;
     uint8_t tmp[IMX23_NAND_MAX_PAGE_SIZE];
 
     if (argc >= 6 && strcmp(argv[5], "raw") == 0) {
@@ -1382,7 +1425,6 @@ static void cmd_nand(BaseSequentialStream *chp, int argc, char *argv[]) {
   chprintf(chp, "usage: nand info|erase <blk>|read <addr> <blk> <page> [len] [raw]|write <addr> <blk> <page> [len] [raw]\r\n");
 }
 
-#if IMX23_HELLO_SHELL_ONLY
 static void cmd_nandprobe(BaseSequentialStream *chp, int argc, char *argv[]) {
   static uint8_t data[IMX23_NAND_MAX_PAGE_SIZE];
   static uint8_t oob[IMX23_NAND_MAX_OOB_SIZE];
@@ -1546,13 +1588,12 @@ static void cmd_nandprobe(BaseSequentialStream *chp, int argc, char *argv[]) {
     }
   }
 }
-#endif
 
-#endif /* BOARD_IMX23_EVK */
+#endif /* BOARD_HAS_NAND */
 
 /*
- * "dcp ..." - DCP hardware crypto: info | sha256 <text> | aes selftest |
- *             unique roundtrip | reencrypt (zero-key -> device-unique key).
+ * "dcp ..." - DCP hardware crypto: info | sha1 <text> | aes selftest |
+ *             unique roundtrip.
  */
 static void cmd_dcp(BaseSequentialStream *chp, int argc, char *argv[]) {
   static const uint8_t fips_key[16] = {
@@ -1567,11 +1608,10 @@ static void cmd_dcp(BaseSequentialStream *chp, int argc, char *argv[]) {
     0x69,0xc4,0xe0,0xd8,0x6a,0x7b,0x04,0x30,
     0xd8,0xcd,0xb7,0x80,0x70,0xb4,0xc5,0x5a
   };
-  /* SHA-256("abc") */
-  static const uint8_t sha_abc[32] = {
-    0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,0x41,0x41,0x40,0xde,0x5d,0xae,
-    0x22,0x23,0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,0xb4,0x10,0xff,0x61,
-    0xf2,0x00,0x15,0xad
+  /* SHA-1("abc") (FIPS 180). */
+  static const uint8_t sha_abc[MXS_DCP_SHA1_LEN] = {
+    0xa9,0x99,0x3e,0x36,0x47,0x06,0x81,0x6a,0xba,0x3e,0x25,0x71,0x78,0x50,
+    0xc2,0x6c,0x9c,0xd0,0xd8,0x9d
   };
   uint8_t buf[64U];
   int rc;
@@ -1583,29 +1623,35 @@ static void cmd_dcp(BaseSequentialStream *chp, int argc, char *argv[]) {
   }
 
   if (argc < 1) {
-    chprintf(chp, "usage: dcp info|sha256 <text>|aes|aes-enc <hexkey> <hexdata>|unique|reencrypt\r\n");
+    chprintf(chp, "usage: dcp info|sha1 [text]|aes|aes-enc <hexkey> <hexdata>|unique\r\n");
     return;
   }
 
   if (strcmp(argv[0], "info") == 0) {
-    chprintf(chp, "DCP capability1 = 0x%08lx (AES128=%lu SHA1=%lu SHA256=%lu)\r\n",
-             (unsigned long)IMX23_REG(MXS_DCP_CAPABILITY1),
-             (unsigned long)(IMX23_REG(MXS_DCP_CAPABILITY1) & 1U),
-             (unsigned long)((IMX23_REG(MXS_DCP_CAPABILITY1) >> 16) & 1U),
-             (unsigned long)((IMX23_REG(MXS_DCP_CAPABILITY1) >> 16) & 4U));
+    uint32_t cap = IMX23_REG(MXS_DCP_CAPABILITY1);
+
+    chprintf(chp, "DCP capability1 = 0x%08lx (AES128=%u SHA1=%u SHA256=%u)\r\n",
+             (unsigned long)cap, (cap & MXS_DCP_CAP1_AES128) != 0U,
+             (cap & MXS_DCP_CAP1_SHA1) != 0U, (cap & MXS_DCP_CAP1_SHA256) != 0U);
     return;
   }
 
-  if (strcmp(argv[0], "sha256") == 0) {
+  if (strcmp(argv[0], "sha1") == 0) {
     const char *msg = (argc >= 2) ? argv[1] : "abc";
-    rc = mxs_dcp_sha256(&MXSDCP1, (const uint8_t *)msg, strlen(msg), buf);
-    chprintf(chp, "sha256(\"%s\") rc=%d: ", msg, rc);
-    for (i = 0U; i < 32U; i++) {
+    rc = mxs_dcp_sha1(&MXSDCP1, (const uint8_t *)msg, strlen(msg), buf);
+    if (rc != MXS_DCP_OK) {
+      chprintf(chp, "sha1: DCP error %d\r\n", rc);
+      return;
+    }
+    chprintf(chp, "sha1(\"%s\") = ", msg);
+    for (i = 0U; i < MXS_DCP_SHA1_LEN; i++) {
       chprintf(chp, "%02x", buf[i]);
     }
-    chprintf(chp, "\r\n%s\r\n",
-             (memcmp(buf, sha_abc, 32U) == 0 && strcmp(msg, "abc") == 0)
-             ? "SELFTEST OK" : "");
+    chprintf(chp, "\r\n");
+    if (strcmp(msg, "abc") == 0) {
+      chprintf(chp, "selftest %s\r\n",
+               (memcmp(buf, sha_abc, MXS_DCP_SHA1_LEN) == 0) ? "OK" : "FAILED");
+    }
     return;
   }
 
@@ -1642,37 +1688,15 @@ static void cmd_dcp(BaseSequentialStream *chp, int argc, char *argv[]) {
     return;
   }
 
-  if (strcmp(argv[0], "reencrypt") == 0) {
-    /* Decrypt with the all-zero distribution key, re-encrypt with the
-       device-unique DCP key (CBC, zero IV). */
-    static const uint8_t zero_key[16] = { 0 };
-    static const uint8_t iv[16] = { 0 };
-    uint8_t ct[16], pt[16];
-    memcpy(ct, fips_pt, 16U);   /* pretend this is the zero-key ciphertext */
-    rc = mxs_dcp_aes128(&MXSDCP1, ct, pt, 16U, zero_key, 0U,
-                          false, true, iv);
-    if (rc != MXS_DCP_OK) {
-      chprintf(chp, "zero-key decrypt FAILED rc=%d\r\n", rc);
-      return;
-    }
-    rc = mxs_dcp_aes128(&MXSDCP1, pt, ct, 16U, NULL,
-                          MXS_DCP_KEY_UNIQUE, true, true, iv);
-    chprintf(chp, "reencrypt zero->unique %s (rc=%d)\r\n",
-             rc == MXS_DCP_OK ? "OK" : "FAILED", rc);
-    return;
-  }
-
   chprintf(chp, "unknown dcp command\r\n");
 }
 
-#if HAL_USE_USB && IMX23_HELLO_SHELL_ONLY
 static void cmd_usbnet(BaseSequentialStream *chp, int argc, char *argv[]);
 #if USB_RNDIS_USE_MSC
 static void cmd_usbmsc(BaseSequentialStream *chp, int argc, char *argv[]);
 #endif
 #if USB_RNDIS_USE_SERIAL
 static void cmd_usbserial(BaseSequentialStream *chp, int argc, char *argv[]);
-#endif
 #endif
 
 #if defined(GDB_EXCEPTION_TEST)
@@ -1704,59 +1728,83 @@ extern void gdb_usb_inspect_command(BaseSequentialStream *chp, int argc,
                                     char *argv[]);
 #endif
 
-#if defined(NAND_DHARA) && defined(BOARD_ENC28J60)
-static void cmd_nand_serialized(BaseSequentialStream *chp, int argc, char *argv[]) {
+#if defined(BOARD_HAS_NAND)
+/* Take the NAND/filesystem lock; false (lock not held) while USB mass
+   storage exports the disks. */
+static bool storage_lock(BaseSequentialStream *chp) {
   chMtxLock(nand_dhara_mutex());
 #if USB_RNDIS_USE_MSC
   if (usb_msc_luns_owned()) {
-    chprintf(chp, "USB mass storage owns the disks; eject and use usbmsc stop\r\n");
     chMtxUnlock(nand_dhara_mutex());
-    return;
+    chprintf(chp, "USB mass storage owns the disks; eject and use usbmsc stop\r\n");
+    return false;
   }
+#else
+  (void)chp;
 #endif
-  cmd_nand(chp, argc, argv);
-  chMtxUnlock(nand_dhara_mutex());
+  return true;
 }
 
-static void cmd_tftp_serialized(BaseSequentialStream *chp, int argc, char *argv[]) {
-  chMtxLock(nand_dhara_mutex());
-#if USB_RNDIS_USE_MSC
-  if (usb_msc_luns_owned()) {
-    chprintf(chp, "USB mass storage owns the disks; eject and use usbmsc stop\r\n");
-    chMtxUnlock(nand_dhara_mutex());
-    return;
+#define SERIALIZED(name, fn)                                                 \
+  static void name(BaseSequentialStream *chp, int argc, char *argv[]) {      \
+    if (storage_lock(chp)) {                                                 \
+      fn(chp, argc, argv);                                                   \
+      chMtxUnlock(nand_dhara_mutex());                                       \
+    }                                                                        \
   }
-#endif
-  imx23_enc_cmd_tftp(chp, argc, argv);
-  chMtxUnlock(nand_dhara_mutex());
+SERIALIZED(cmd_nand_serialized, cmd_nand)
+SERIALIZED(cmd_nandprobe_serialized, cmd_nandprobe)
+#undef SERIALIZED
+#endif /* BOARD_HAS_NAND */
+
+/* Network commands need the lwIP core (started with usbnet or encnet). */
+static bool net_ready(BaseSequentialStream *chp) {
+  if (!imx23_lwip_started()) {
+    chprintf(chp, "start usbnet or encnet first\r\n");
+    return false;
+  }
+  return true;
 }
 
-static void cmd_ramfs_serialized(BaseSequentialStream *chp, int argc, char *argv[]) {
-  chMtxLock(nand_dhara_mutex());
-#if USB_RNDIS_USE_MSC
-  if (usb_msc_luns_owned()) {
-    chprintf(chp, "USB mass storage owns the disks; eject and use usbmsc stop\r\n");
-    chMtxUnlock(nand_dhara_mutex());
+#define NET_COMMAND(name, fn)                                                \
+  static void name(BaseSequentialStream *chp, int argc, char *argv[]) {      \
+    if (net_ready(chp)) {                                                    \
+      fn(chp, argc, argv);                                                   \
+    }                                                                        \
+  }
+NET_COMMAND(cmd_ifconfig, net_shell_cmd_ifconfig)
+NET_COMMAND(cmd_arp, net_shell_cmd_arp)
+NET_COMMAND(cmd_ping, net_shell_cmd_ping)
+NET_COMMAND(cmd_dhcpc, net_shell_cmd_dhcpc)
+NET_COMMAND(cmd_ntp, net_shell_cmd_ntp)
+#undef NET_COMMAND
+
+/* tftp stores into the RAM filesystem, which shares the FatFs lock with
+   the NAND volume. */
+static void cmd_tftp(BaseSequentialStream *chp, int argc, char *argv[]) {
+  if (!net_ready(chp)) {
     return;
   }
+#if defined(BOARD_HAS_NAND)
+  if (storage_lock(chp)) {
+    ramfs_cmd_tftp(chp, argc, argv);
+    chMtxUnlock(nand_dhara_mutex());
+  }
+#else
+  ramfs_cmd_tftp(chp, argc, argv);
 #endif
+}
+
+static void cmd_ramfs(BaseSequentialStream *chp, int argc, char *argv[]) {
+#if defined(BOARD_HAS_NAND)
+  if (storage_lock(chp)) {
+    ramfs_cmd(chp, argc, argv);
+    chMtxUnlock(nand_dhara_mutex());
+  }
+#else
   ramfs_cmd(chp, argc, argv);
-  chMtxUnlock(nand_dhara_mutex());
-}
-
-static void cmd_nandprobe_serialized(BaseSequentialStream *chp, int argc, char *argv[]) {
-  chMtxLock(nand_dhara_mutex());
-#if USB_RNDIS_USE_MSC
-  if (usb_msc_luns_owned()) {
-    chprintf(chp, "USB mass storage owns the disks; eject and use usbmsc stop\r\n");
-    chMtxUnlock(nand_dhara_mutex());
-    return;
-  }
 #endif
-  cmd_nandprobe(chp, argc, argv);
-  chMtxUnlock(nand_dhara_mutex());
 }
-#endif
 
 static void cmd_reboot(BaseSequentialStream *chp, int argc, char *argv[]);
 static void cmd_reset(BaseSequentialStream *chp, int argc, char *argv[]);
@@ -1766,6 +1814,13 @@ static const ShellCommand commands[] = {
   { "mmustat", cmd_mmustat },
   { "reboot", cmd_reboot },
   { "reset", cmd_reset },
+  { "freq", cmd_freq },
+  { "temperature", cmd_temperature },
+#if IMX23_SIO_USE_AUART0 == TRUE
+  { "uart", cmd_uart },
+#endif
+  { "tone", cmd_tone },
+  { "dcp", cmd_dcp },
   CLI_SYSLOG_SHELL_CMD
 #if defined(GDB_EXCEPTION_TEST)
   { "gdbexception", cmd_gdbexception },
@@ -1773,8 +1828,7 @@ static const ShellCommand commands[] = {
 #if defined(GDB_USB_INSPECT)
   { "gdbinspect", gdb_usb_inspect_command },
 #endif
-#if defined(BOARD_IMX23_EVK) && IMX23_HELLO_SHELL_ONLY
-#if HAL_USE_USB
+  /* USB gadget. */
   { "usbnet", cmd_usbnet },
 #if USB_RNDIS_USE_MSC
   { "usbmsc", cmd_usbmsc },
@@ -1782,29 +1836,24 @@ static const ShellCommand commands[] = {
 #if USB_RNDIS_USE_SERIAL
   { "usbserial", cmd_usbserial },
 #endif
-#endif
+#if defined(BOARD_HAS_LCD)
+  /* LCD, LVGL, touch and LRADC. */
   { "fbtest", cmd_fbtest },
   { "lvgltest", cmd_lvgltest },
   { "lvglstat", cmd_lvglstat },
+  { "backlight", cmd_backlight },
+  { "pxp", cmd_pxp },
   { "pxptest", cmd_pxptest },
   { "touchstat", cmd_touchstat },
   { "touchcal", cmd_touchcal },
   { "adc", cmd_adc },
-#if defined(NAND_DHARA) && defined(BOARD_ENC28J60)
+  { "keypad", cmd_keypad },
+#endif
+#if defined(BOARD_HAS_NAND)
+  /* NAND, ROM boot and the Dhara/FatFs volume. */
   { "nandprobe", cmd_nandprobe_serialized },
-#else
-  { "nandprobe", cmd_nandprobe },
-#endif
-#if defined(NAND_DHARA) && defined(BOARD_ENC28J60)
   { "nand", cmd_nand_serialized },
-#else
-  { "nand", cmd_nand },
-#endif
-#if defined(NAND_DHARA)
   { "dhara", cmd_dhara },
-#endif
-#if defined(BOARD_ENC28J60)
-#if defined(NAND_DHARA)
   { "cp", cmd_cp },
   { "ls", cmd_ls },
   { "dir", cmd_ls },
@@ -1813,54 +1862,29 @@ static const ShellCommand commands[] = {
   { "rm", cmd_rm },
   { "cat", cmd_cat },
   { "mv", cmd_mv },
-#endif
   { "sha256sum", cmd_sha256sum },
+#endif
+  /* RAM filesystem, settings and lwIP networking. */
+  { "ramfs", cmd_ramfs },
+  { "tftp", cmd_tftp },
+  { "settings", imx23_settings_cmd },
+  { "ifconfig", cmd_ifconfig },
+  { "arp", cmd_arp },
+  { "ping", cmd_ping },
+  { "dhcpc", cmd_dhcpc },
+  { "ntp", cmd_ntp },
+#if defined(BOARD_ENC28J60)
+  /* ENC28J60 Ethernet. */
   { "encprobe", imx23_enc_cmd_probe },
   { "encarp", imx23_enc_cmd_arp_probe },
   { "encnet", imx23_enc_cmd_start },
-  { "ifconfig", imx23_enc_cmd_ifconfig },
-  { "arp", imx23_enc_cmd_arp },
-  { "ping", imx23_enc_cmd_ping },
-#if defined(NAND_DHARA)
-  { "tftp", cmd_tftp_serialized },
-  { "ramfs", cmd_ramfs_serialized },
-#else
-  { "tftp", imx23_enc_cmd_tftp },
-  { "ramfs", ramfs_cmd },
 #endif
-  { "settings", imx23_settings_cmd },
-#endif
-#endif
-#if !IMX23_HELLO_SHELL_ONLY
-  { "freq", cmd_freq },
-  { "tone", cmd_tone },
-#if defined(BOARD_ENC28J60)
-  { "mac", cmd_mac },
-#endif
-#if defined(BOARD_IMX23_EVK)
-  { "backlight", cmd_backlight },
-  { "pxp", cmd_pxp },
-  { "nand", cmd_nand },
-  { "adc", cmd_adc },
-  { "keypad", cmd_keypad },
-#endif
-  { "dcp", cmd_dcp },
-#if HAL_USE_USB
-  /* lwIP network commands (also reachable over telnetd). */
-  { "ifconfig", net_shell_cmd_ifconfig },
-  { "dhcpc",    net_shell_cmd_dhcpc },
-  { "ping",     net_shell_cmd_ping },
-  { "arp",      net_shell_cmd_arp },
-  { "ntp",      net_shell_cmd_ntp },
-  { "slip",     net_shell_cmd_slip },
-#endif
-#endif /* !IMX23_HELLO_SHELL_ONLY */
   { NULL, NULL }
 };
 
 static char shell_history[SHELL_MAX_HIST_BUFF];
 /* Sized for every registered command plus help and the NULL terminator. */
-static char *shell_completions[64];
+static char *shell_completions[96];
 static ShellConfig shell_cfg = {
   .sc_channel  = NULL,
   .sc_commands = commands,
@@ -1869,16 +1893,11 @@ static ShellConfig shell_cfg = {
   .sc_completion = shell_completions,
 };
 
-#if IMX23_HELLO_SHELL_ONLY && defined(BOARD_IMX23_EVK)
 static THD_WORKING_AREA(waShell, 8192);
-#else
-static THD_WORKING_AREA(waShell, 1024);
-#endif
 
 /*
  * Application entry point.
  */
-#if HAL_USE_USB
 /* USB RNDIS gadget + lwIP netif (static 192.168.201.2/24). */
 static usb_rndis_t    rndis1;
 static usb_net_lwip_t usbnet1;
@@ -1915,30 +1934,20 @@ static bool usb_net_start(void) {
 #endif
   err = usb_net_lwip_init(&usbnet1, &rndis1, &USBD1, usb_device_mac,
                           usb_host_mac, &ip, &nm, &gw,
-                          !IMX23_HELLO_SHELL_ONLY);
+                          false);
   if (err != ERR_OK) return false;
-#if defined(BOARD_IMX23_EVK) && IMX23_HELLO_SHELL_ONLY
   err = netifapi_netif_common(usb_net_lwip_netif(&usbnet1),
                               imx23_lwip_register_usb_route, NULL);
   if (err != ERR_OK) {
     log_line("USB default route setup failed (%d); reset required", (int)err);
     return false;
   }
-#endif
   usbnet_started = true;
   log_line("USB RNDIS gadget started, lwIP netif 192.168.201.2");
 
-  /* Register the application UARTs as lwIP sio devices (for "slip"). */
-#if defined(IMX23_SIO_USE_AUART0) && (IMX23_SIO_USE_AUART0 == TRUE)
-  sio_sio_register(1U, &SIOD2);
-#endif
-#if defined(IMX23_SIO_USE_AUART1) && (IMX23_SIO_USE_AUART1 == TRUE)
-  sio_sio_register(2U, &SIOD3);
-#endif
   return true;
 }
 
-#if IMX23_HELLO_SHELL_ONLY
 #if USB_RNDIS_USE_MSC
 static void cmd_usbmsc(BaseSequentialStream *chp, int argc, char *argv[]) {
   if (argc != 1 || strcmp(argv[0], "stop") != 0) {
@@ -2005,12 +2014,6 @@ static void cmd_usbserial(BaseSequentialStream *chp, int argc, char *argv[]) {
   chprintf(chp, "USB serial echo complete: %u bytes\r\n", count);
 }
 #endif
-#endif
-#endif
-
-#if defined(IMX23_BOOT_TRACE)
-void boot_trace_set_console(BaseSequentialStream *console);
-#endif
 
 static bool console_flush_device(void) {
   unsigned i;
@@ -2028,7 +2031,7 @@ static bool console_flush_device(void) {
 static void cmd_reboot(BaseSequentialStream *chp, int argc, char *argv[]) {
 
   (void)argc; (void)argv;
-#if defined(NAND_DHARA) && defined(BOARD_ENC28J60)
+#if defined(BOARD_HAS_NAND)
   chMtxLock(nand_dhara_mutex());
 #if USB_RNDIS_USE_MSC
   if (usb_msc_luns_owned()) {
@@ -2065,123 +2068,51 @@ int main(void) {
   halInit();
   chSysInit();
   tlsfHeapInit();
-#if defined(BOARD_IMX23_EVK) && defined(BOARD_ENC28J60) && IMX23_HELLO_SHELL_ONLY
   imx23_settings_init();
-#endif
 
   /* Console / debug serial. */
   sioStart(&SIOD1, &sio_console);
   cli_syslog_init((BaseSequentialStream *)&SIOD1, console_flush_device);
-#if defined(IMX23_BOOT_TRACE)
-  boot_trace_set_console(cli_syslog_console());
-#endif
   shell_cfg.sc_channel = cli_syslog_console();
-#if defined(BOARD_IMX23_EVK) && defined(BOARD_ENC28J60) && IMX23_HELLO_SHELL_ONLY
   {
     imx23_settings_t snapshot;
     imx23_settings_snapshot(&snapshot);
     cli_syslog_set_server(&snapshot.syslog_server);
   }
-#endif
   log_line("ChibiOS/RT on i.MX23 (%s) ready, CPU = " MHZ_FMT ", Boot = %s",
            BOARD_NAME, MHZ_ARGS(imx23_clock_cpu_hz()),
            boot_source_name(boot_mode));
-#if HAL_USE_USB && defined(BOARD_IMX23_EVK) && IMX23_HELLO_SHELL_ONLY
+
+  /* Networking: USB RNDIS always, Ethernet unless started from an SD card. */
   if (!usb_net_start()) {
     log_line("USB RNDIS startup failed; reset required");
   }
-#endif
-#if defined(BOARD_IMX23_EVK) && defined(BOARD_ENC28J60) && IMX23_HELLO_SHELL_ONLY
-  /* Networking comes up on its own unless we were started from an SD card. */
+#if defined(BOARD_ENC28J60)
   if (boot_mode != 0x9U && boot_mode != 0xAU) {
     imx23_enc_cmd_start(cli_syslog_console(), 0, NULL);
   }
 #endif
+  if (imx23_lwip_started()) {
+    /* Same shell command table over TCP port 23 (RNDIS or Ethernet). */
+    telnetdStart(commands);
+  }
 
-  /* LED. */
+#if defined(BOARD_LED_PORT)
   palSetPadMode(BOARD_LED_PORT, BOARD_LED_PAD, PAL_MODE_OUTPUT_PUSHPULL);
   palClearPad(BOARD_LED_PORT, BOARD_LED_PAD);
-
-#if defined(BOARD_IMX23_EVK) && !IMX23_HELLO_SHELL_ONLY
-  /* LCD: LVGL port over LCDIF + PXP, backlight PWM2 on GPIO_1_28. */
-  lcd_power_on();
-  imx23_lvgl_init(&lvgl1, &lcd_timing, lcd_fb, lvgl_draw_buf,
-                  IMX23_LCD_WIDTH * 40U, true);
-  mxs_lcdif_set_vsync_callback(lcd_vsync_cb);
-  imx23_iomux_set_pad(1U, 28U, 0U, 0x4U);
-  pwmStart(&PWMD1, &pwm_backlight_cfg);
-  pwmEnableChannel(&PWMD1, BOARD_BACKLIGHT_PWM_CHANNEL,
-                   BOARD_BACKLIGHT_PWM_PERIOD / 2U);   /* 50% */
-  log_line("LCD up: %ux%u @ %lu Hz pixclk", IMX23_LCD_WIDTH, IMX23_LCD_HEIGHT,
-           (unsigned long)IMX23_LCD_PIXCLK_HZ);
-  (void)lvgl_ui_init();
-  {
-    /* Before imx23_lvgl_start(): LVGL has no locking. */
-    imx23_touch_cal_t cal;
-
-    board_touch_cal(&cal);
-    imx23_lvgl_add_touch(&lvgl1, &board_touch_ts, &cal);
-    log_line("LVGL touch indev on LRADC (x_sense=%u y_sense=%u)",
-             BOARD_TOUCH_X_SENSE, BOARD_TOUCH_Y_SENSE);
-  }
-  imx23_lvgl_start(&lvgl1);
-  log_line("LVGL %d.%d.%d started, flushes via PXP",
-           LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH);
 #endif
 
-#if defined(BOARD_ENC28J60) && !IMX23_HELLO_SHELL_ONLY
-  /* ENC28J60 on SSP0: pinmux SSP0 pads (bank2 pins 0,2-6 func0) + CS gpio. */
-  {
-    static const struct { uint32_t bank, pin, func; } ssp0_pins[] = {
-      { 2U, 0U, 0U }, { 2U, 2U, 0U }, { 2U, 3U, 0U }, { 2U, 4U, 0U },
-      { 2U, 5U, 0U }, { 2U, 6U, 0U },
-    };
-    unsigned i;
-    for (i = 0U; i < sizeof(ssp0_pins) / sizeof(ssp0_pins[0]); i++) {
-      imx23_iomux_set_pad(ssp0_pins[i].bank, ssp0_pins[i].pin,
-                          ssp0_pins[i].func, 0x4U);
-    }
-    palSetPadMode(GPIOB, BOARD_ENC28J60_CS_PIN, PAL_MODE_OUTPUT_PUSHPULL);
-    palSetPad(GPIOB, BOARD_ENC28J60_CS_PIN);   /* CS idle high */
-  }
-  spiStart(&SPID1, &enc_spi_cfg);
-  macStart(&ETHD1, &mac_cfg);
-  log_line("ENC28J60 started on SSP0");
-#endif
-
-#if HAL_USE_USB && !IMX23_HELLO_SHELL_ONLY
-  /* USB RNDIS + lwIP (telnetd/TFTP/HTTP live on top of this netif). */
-  if (!usb_net_start()) log_line("USB RNDIS startup failed");
-#endif
-
-  /* shell on the debug serial.port. */
+  /* Shell on the debug serial port. The LCD/LVGL demo is started from the
+     shell ("lvgltest"). */
   shellInit();
   chThdCreateStatic(waShell, sizeof(waShell), NORMALPRIO + 1,
                     shellThread, (void *)&shell_cfg);
 
-#if HAL_USE_USB && !IMX23_HELLO_SHELL_ONLY
-  /* telnetd: same shell command table over TCP port 23 (via RNDIS). */
-  telnetdStart(commands);
-#endif
-
-#if defined(BOARD_IMX23_EVK) && !IMX23_HELLO_SHELL_ONLY
-  log_line("NAND startup and ROM boot writing disabled pending validation");
-#endif
-
-  /* Heartbeat with timestamped log. */
+  /* Heartbeat LED only (if the board has one): the shell is the only
+     writer to the console. */
   while (true) {
+#if defined(BOARD_LED_PORT)
     palTogglePad(BOARD_LED_PORT, BOARD_LED_PAD);
-#if IMX23_HELLO_SHELL_ONLY
-    /* Keep the shell as the only writer to the synchronized SIO stream. */
-#elif defined(BOARD_IMX23_EVK)
-    log_line("heartbeat, CPU = " MHZ_FMT ", profile %u, LCD frames = %lu, touch errors = %lu",
-             MHZ_ARGS(imx23_clock_cpu_hz()),
-             imx23_clock_current_profile(),
-             (unsigned long)lcd_frames, (unsigned long)lvgl1.touch_errors);
-#else
-    log_line("heartbeat, CPU = " MHZ_FMT ", profile %u",
-             MHZ_ARGS(imx23_clock_cpu_hz()),
-             imx23_clock_current_profile());
 #endif
     chThdSleepMilliseconds(2000);
   }

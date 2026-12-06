@@ -66,6 +66,11 @@
 #define MXS_DCP_CHANNELCTRL     (MXS_DCP_BASE + 0x020U)
 #define MXS_DCP_KEY             (MXS_DCP_BASE + 0x030U)
 #define MXS_DCP_CAPABILITY1     (MXS_DCP_BASE + 0x040U)
+/* CAPABILITY1 algorithm bits, as defined by Linux mxs-dcp (the i.MX23
+   reports AES128 and SHA1; SHA256 is i.MX28 only). */
+#define MXS_DCP_CAP1_AES128     (1U << 0)
+#define MXS_DCP_CAP1_SHA1       (1U << 16)
+#define MXS_DCP_CAP1_SHA256     (1U << 18)
 #define MXS_DCP_CONTEXT         (MXS_DCP_BASE + 0x050U)
 #define MXS_DCP_CH_CMDPTR(n)    (MXS_DCP_BASE + 0x100U + (n) * 0x40U)
 #define MXS_DCP_CH_SEMA(n)      (MXS_DCP_BASE + 0x110U + (n) * 0x40U)
@@ -90,7 +95,6 @@
 #define MXS_DCP_C1_CIPHER_MODE_CBC        (1U << 4)
 #define MXS_DCP_C1_KEY_SELECT_SHIFT       8
 #define MXS_DCP_C1_HASH_SELECT_SHA1       (0U << 16)
-#define MXS_DCP_C1_HASH_SELECT_SHA256     (2U << 16)
 
 /* Key select values for control1 KEY_SELECT (and the OTP_KEY bit). */
 #define MXS_DCP_KEY_SLOT(n)     (n)         /* slots 0..3, key via DCP_KEY  */
@@ -102,9 +106,9 @@
 #define MXS_DCP_ERR_HW        (-2)
 #define MXS_DCP_ERR_ALIGN     (-3)
 #define MXS_DCP_ERR_SIZE      (-4)
+#define MXS_DCP_ERR_UNSUPPORTED (-5)
 
 #define MXS_DCP_AES_BLOCK     16U
-#define MXS_DCP_SHA256_LEN    32U
 #define MXS_DCP_SHA1_LEN      20U
 
 /* Max bounce chunk when an unaligned buffer is passed (DCP wants aligned). */
@@ -145,8 +149,9 @@ extern "C" {
   extern MXSDCPDriver MXSDCP1;
 
   int  mxs_dcp_init(MXSDCPDriver *dcp);
-  int  mxs_dcp_sha256(MXSDCPDriver *dcp, const uint8_t *in, size_t len,
-                        uint8_t out[MXS_DCP_SHA256_LEN]);
+  /* SHA-1 of up to MXS_DCP_CHUNK bytes. */
+  int  mxs_dcp_sha1(MXSDCPDriver *dcp, const uint8_t *in, size_t len,
+                      uint8_t out[MXS_DCP_SHA1_LEN]);
   /* AES-128, ECB or CBC, encrypt or decrypt.
      key == NULL        -> use key_select (MXS_DCP_KEY_SLOT/UNIQUE/OTP)
      key != NULL        -> 16-byte explicit key (payload key)

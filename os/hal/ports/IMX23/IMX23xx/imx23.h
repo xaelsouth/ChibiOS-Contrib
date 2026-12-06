@@ -47,6 +47,8 @@
 #define IMX23_ETM_BASE          0x80014000U
 #define IMX23_PINCTRL_BASE      0x80018000U
 #define IMX23_DIGCTL_BASE       0x8001C000U
+/* HW_DIGCTL_MICROSECONDS: free-running 1 MHz counter. */
+#define IMX23_DIGCTL_MICROSECONDS   (IMX23_DIGCTL_BASE + 0xC0U)
 #define IMX23_EMI_BASE          0x80020000U
 #define IMX23_APBX_BASE         0x80024000U
 #define IMX23_PXP_BASE          0x8002A000U
@@ -253,6 +255,9 @@ typedef uint32_t imx23_iomux_t;
 #define IMX23_POWER_VDDDCTRL_TRG_MASK   0x1FU
 #define IMX23_POWER_VDDD_STEP_MV    25U
 #define IMX23_POWER_VDDD_BASE_MV    800U
+/* HW_POWER_STS (0xC0): DC_OK, the DC-DC outputs are within regulation. */
+#define IMX23_POWER_STS             (IMX23_POWER_BASE + 0x0C0U)
+#define IMX23_POWER_STS_DC_OK       (1U << 9)
 
 #define IMX23_CLKCTRL_XTAL_UART_CLK_GATE    (1U << 31)  /* clear = UART clock on */
 #define IMX23_CLKCTRL_XTAL_TIMROT_CLK32K_GATE (1U << 26)
@@ -361,20 +366,35 @@ static inline void imx23_reset_block(uint32_t reg) {
 /*===========================================================================*/
 
 typedef struct {
+  /* Registers are 0x10 apart (SET/CLR/TOG aliases at +4/+8/+0xC). */
   volatile uint32_t CTRL0;        /* 0x00 */
+  uint32_t _r1[3];
   volatile uint32_t CMD0;         /* 0x10 */
+  uint32_t _r2[3];
   volatile uint32_t CMD1;         /* 0x20 */
+  uint32_t _r3[3];
   volatile uint32_t COMPREF;      /* 0x30 */
+  uint32_t _r4[3];
   volatile uint32_t COMPMASK;     /* 0x40 */
+  uint32_t _r5[3];
   volatile uint32_t TIMING;       /* 0x50 */
+  uint32_t _r6[3];
   volatile uint32_t CTRL1;        /* 0x60 */
+  uint32_t _r7[3];
   volatile uint32_t DATA;         /* 0x70 */
+  uint32_t _r8[3];
   volatile uint32_t SDRESP0;      /* 0x80 */
+  uint32_t _r9[3];
   volatile uint32_t SDRESP1;      /* 0x90 */
+  uint32_t _r10[3];
   volatile uint32_t SDRESP2;      /* 0xA0 */
+  uint32_t _r11[3];
   volatile uint32_t SDRESP3;      /* 0xB0 */
+  uint32_t _r12[3];
   volatile uint32_t STATUS;       /* 0xC0 */
 } imx23_ssp_t;
+
+_Static_assert(__builtin_offsetof(imx23_ssp_t, STATUS) == 0xC0U, "imx23_ssp_t layout");
 
 #define IMX23_SSP0              ((imx23_ssp_t *)IMX23_SSP0_BASE)
 #define IMX23_SSP1              ((imx23_ssp_t *)IMX23_SSP1_BASE)
@@ -477,21 +497,37 @@ typedef struct {
 /*===========================================================================*/
 
 typedef struct {
+  /* Registers are 0x10 apart (SET/CLR/TOG aliases at +4/+8/+0xC). */
   volatile uint32_t CTRL0;        /* 0x00 */
+  uint32_t _r1[3];
   volatile uint32_t TIMING0;      /* 0x10 */
+  uint32_t _r2[3];
   volatile uint32_t TIMING1;      /* 0x20 */
+  uint32_t _r3[3];
   volatile uint32_t TIMING2;      /* 0x30 */
+  uint32_t _r4[3];
   volatile uint32_t CTRL1;        /* 0x40 */
+  uint32_t _r5[3];
   volatile uint32_t STAT;         /* 0x50 */
+  uint32_t _r6[3];
   volatile uint32_t QUEUECTRL;    /* 0x60 */
+  uint32_t _r7[3];
   volatile uint32_t QUEUESTAT;    /* 0x70 */
+  uint32_t _r8[3];
   volatile uint32_t QUEUECMD;     /* 0x80 */
+  uint32_t _r9[3];
   volatile uint32_t QUEUEDATA;    /* 0x90 */
+  uint32_t _r10[3];
   volatile uint32_t DATA;         /* 0xA0 */
+  uint32_t _r11[3];
   volatile uint32_t DEBUG0;       /* 0xB0 */
+  uint32_t _r12[3];
   volatile uint32_t DEBUG1;       /* 0xC0 */
+  uint32_t _r13[3];
   volatile uint32_t VERSION;      /* 0xD0 */
 } imx23_i2c_t;
+
+_Static_assert(__builtin_offsetof(imx23_i2c_t, VERSION) == 0xD0U, "imx23_i2c_t layout");
 
 #define IMX23_I2C0              ((imx23_i2c_t *)IMX23_I2C0_BASE)
 
@@ -524,17 +560,31 @@ typedef struct {
 /*===========================================================================*/
 
 typedef struct {
+  /* Each register is followed by its SET (+4), CLR (+8) and TOG (+0xC)
+     aliases, so registers are 0x10 apart. */
   volatile uint32_t CTRL0;        /* 0x00 */
+  uint32_t _r0[3];
   volatile uint32_t CTRL1;        /* 0x10 */
+  uint32_t _r1[3];
   volatile uint32_t CTRL2;        /* 0x20 */
+  uint32_t _r2[3];
   volatile uint32_t LINECTRL;     /* 0x30 */
+  uint32_t _r3[3];
   volatile uint32_t LINECTRL2;    /* 0x40 */
+  uint32_t _r4[3];
   volatile uint32_t INTR;         /* 0x50 */
+  uint32_t _r5[3];
   volatile uint32_t DATA;         /* 0x60 */
+  uint32_t _r6[3];
   volatile uint32_t STAT;         /* 0x70 */
+  uint32_t _r7[3];
   volatile uint32_t DEBUG0;       /* 0x80 */
+  uint32_t _r8[11];
   volatile uint32_t VERSION;      /* 0xB0 */
 } imx23_auart_t;
+
+_Static_assert(__builtin_offsetof(imx23_auart_t, STAT) == 0x70U, "AUART layout");
+_Static_assert(__builtin_offsetof(imx23_auart_t, VERSION) == 0xB0U, "AUART layout");
 
 #define IMX23_AUART0            ((imx23_auart_t *)IMX23_AUART0_BASE)
 #define IMX23_AUART1            ((imx23_auart_t *)IMX23_AUART1_BASE)
@@ -543,6 +593,7 @@ typedef struct {
 #define IMX23_AUART_CTRL0_CLKGATE       (1U << 30)
 
 #define IMX23_AUART_CTRL2_UARTEN        (1U << 0)
+#define IMX23_AUART_CTRL2_LBE           (1U << 7)   /* internal loopback */
 #define IMX23_AUART_CTRL2_TXE           (1U << 8)
 #define IMX23_AUART_CTRL2_RXE           (1U << 9)
 

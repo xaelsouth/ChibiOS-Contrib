@@ -23,4 +23,11 @@
  * is entered.
  */
 
+/*
+ * SIO: SIOD1 = debug UART, SIOD2 = AUART0 (application UART, pins muxed by
+ * the EVK board file). AUART1 can only use the GPMI_D14/D15 NAND pads on
+ * the EVK, so it is disabled.
+ */
+#define IMX23_SIO_USE_AUART1                FALSE
+
 #endif /* MCUCONF_H */

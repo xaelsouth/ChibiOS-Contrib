@@ -156,11 +156,6 @@ void lwip_sntp_time_hook(unsigned long sec);
 #define SNTP_SET_SYSTEM_TIME(sec)       lwip_sntp_time_hook(sec)
 
 /*--------------------------------------------------------------------------*/
-/* SLIP netif (netif/slipif.c; sio_* shim in os/various/cli).      */
-/*--------------------------------------------------------------------------*/
-#define SLIP_USE_RX_THREAD              1       /* !NO_SYS default           */
-
-/*--------------------------------------------------------------------------*/
 /* PPP.                                                                     */
 /*--------------------------------------------------------------------------*/
 #define PPP_SUPPORT                     0

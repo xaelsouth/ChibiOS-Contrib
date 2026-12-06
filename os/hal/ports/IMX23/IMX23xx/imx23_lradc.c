@@ -37,7 +37,6 @@
 #define LRADC_SPIN_POLLS    2000U
 
 /* Free-running microsecond counter. */
-#define IMX23_DIGCTL_MICROSECONDS   (IMX23_DIGCTL_BASE + 0xC0U)
 
 static MUTEX_DECL(lradc_mutex);
 
@@ -157,6 +156,49 @@ msg_t imx23_lradc_read(uint8_t pad, sysinterval_t timeout, uint32_t *value) {
   result = lradc_convert(pad, timeout, value);
   chMtxUnlock(&lradc_mutex);
   return result;
+}
+
+/* Samples averaged per temperature reading. */
+#define LRADC_TEMP_SAMPLES  8U
+
+msg_t imx23_lradc_read_temp(int32_t *milli_celsius, uint32_t *raw_diff) {
+  uint32_t lo = 0U, hi = 0U, v;
+  int32_t diff;
+  msg_t result = MSG_OK;
+  unsigned i;
+
+  if (milli_celsius == NULL) {
+    return MSG_RESET;
+  }
+  chMtxLock(&lradc_mutex);
+  /* Block out of reset and clocked (no-op if already; keeps touch setup). */
+  IMX23_REG_CLR(IMX23_LRADC_CTRL0, IMX23_LRADC_CTRL0_SFTRST |
+                                   IMX23_LRADC_CTRL0_CLKGATE);
+  /* Power the sensor; it stays on (as in Linux), letting it settle. */
+  if ((IMX23_REG32(IMX23_LRADC_CTRL2) & IMX23_LRADC_CTRL2_TEMPSENSE_PWD) != 0U) {
+    IMX23_REG_CLR(IMX23_LRADC_CTRL2, IMX23_LRADC_CTRL2_TEMPSENSE_PWD);
+    chThdSleepMilliseconds(1U);
+  }
+  for (i = 0U; (i < LRADC_TEMP_SAMPLES) && (result == MSG_OK); i++) {
+    result = lradc_convert(IMX23_LRADC_TEMP_CH_LOW, TIME_MS2I(10), &v);
+    lo += v;
+    if (result == MSG_OK) {
+      result = lradc_convert(IMX23_LRADC_TEMP_CH_HIGH, TIME_MS2I(10), &v);
+      hi += v;
+    }
+  }
+  chMtxUnlock(&lradc_mutex);
+  if (result != MSG_OK) {
+    return result;
+  }
+
+  /* T[mK] = diff * 1012 / 4 = diff * 253 (diff averaged, kept x samples). */
+  diff = (int32_t)hi - (int32_t)lo;
+  if (raw_diff != NULL) {
+    *raw_diff = (uint32_t)(diff / (int32_t)LRADC_TEMP_SAMPLES);
+  }
+  *milli_celsius = (diff * 253) / (int32_t)LRADC_TEMP_SAMPLES - 273150;
+  return MSG_OK;
 }
 
 bool imx23_lradc_touch_detect(void) {

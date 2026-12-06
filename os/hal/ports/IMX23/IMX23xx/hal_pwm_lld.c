@@ -114,6 +114,9 @@ void pwm_lld_start(PWMDriver *pwmp) {
   osalDbgAssert((pwmp->state == PWM_STOP) || (pwmp->state == PWM_READY),
                 "invalid state");
 
+  /* pwmObjectInit() clears the channel count; the LLD must set it. */
+  pwmp->channels = IMX23_PWM_CHANNELS;
+
   if (pwmp->state == PWM_STOP) {
     /* Pick the divider whose resulting clock is closest to the request. */
     for (i = 0U; i < 8U; i++) {

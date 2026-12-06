@@ -66,6 +66,14 @@
 /* STATUS bits. */
 #define IMX23_LRADC_STATUS_TOUCH_DETECT_RAW (1U << 0)
 
+/* CTRL2 bits. */
+#define IMX23_LRADC_CTRL2_TEMPSENSE_PWD     (1U << 15)
+
+/* Physical channels of the on-die temperature sensor (as in Linux
+   mxs-lradc): T[K] = (ch9 - ch8) * 1.012 / 4. */
+#define IMX23_LRADC_TEMP_CH_LOW             8U
+#define IMX23_LRADC_TEMP_CH_HIGH            9U
+
 /* CHn fields. */
 #define IMX23_LRADC_CH_VALUE_MASK           0x3FFFFU    /* 18-bit result       */
 
@@ -151,6 +159,7 @@ extern "C" {
 #endif
   void     imx23_lradc_init(void);
   msg_t    imx23_lradc_read(uint8_t pad, sysinterval_t timeout, uint32_t *value);
+  msg_t    imx23_lradc_read_temp(int32_t *milli_celsius, uint32_t *raw_diff);
   bool     imx23_lradc_touch_detect(void);
   int      imx23_lradc_touch_read(const imx23_lradc_ts_t *ts,
                                   uint16_t *x_raw, uint16_t *y_raw);

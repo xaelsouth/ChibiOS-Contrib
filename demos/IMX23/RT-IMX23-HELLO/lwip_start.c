@@ -8,7 +8,6 @@ static semaphore_t ready;
 static bool started;
 static bool starting;
 
-#if defined(BOARD_IMX23_EVK) && IMX23_HELLO_SHELL_ONLY
 static struct netif *usb_route;
 static struct netif *enc_route;
 
@@ -42,7 +41,6 @@ void imx23_lwip_register_enc_route(struct netif *netif) {
   netif_set_link_callback(netif, update_default_route);
   update_default_route(netif);
 }
-#endif
 
 static void ready_cb(void *arg) {
   (void)arg;

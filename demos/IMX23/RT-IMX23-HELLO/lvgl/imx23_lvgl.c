@@ -65,6 +65,7 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area,
   uint32_t src_stride = lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_RGB565) /
                         sizeof(uint16_t);
   systime_t started = chVTGetSystemTimeX();
+  bool blitted = false;
 
   if (lp->use_pxp) {
     const uint16_t *src = (const uint16_t *)px_map;
@@ -79,8 +80,11 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area,
     job.dst     = pxp_dst;
     job.dst_fmt = MXS_PXP_OUT_FMT_RGB888;
 
-    /* PXP output is packed and dimensions are in 8-pixel blocks. */
-    for (ty = 0U; ty < h && lp->pxp_errors == 0U; ty += PXP_TILE_HEIGHT) {
+    /* PXP output is packed and dimensions are in 8-pixel blocks. A failed
+       job falls back to the CPU for the whole area (PXP is retried on the
+       next flush). */
+    blitted = true;
+    for (ty = 0U; ty < h && blitted; ty += PXP_TILE_HEIGHT) {
       uint32_t th = (h - ty < PXP_TILE_HEIGHT) ? h - ty : PXP_TILE_HEIGHT;
       for (tx = 0U; tx < w; tx += PXP_TILE_WIDTH) {
         uint32_t tw = (w - tx < PXP_TILE_WIDTH) ? w - tx : PXP_TILE_WIDTH;
@@ -99,6 +103,7 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area,
         if (result != MSG_OK) {
           lp->pxp_errors++;
           cli_syslog_printf(3U, "LVGL PXP flush failed: %d", (int)result);
+          blitted = false;
           break;
         }
         lp->pxp_jobs++;
@@ -109,7 +114,7 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area,
       }
     }
   }
-  else {
+  if (!blitted) {
     /* CPU path: RGB565 -> XRGB8888 expansion blit. */
     const uint16_t *src = (const uint16_t *)px_map;
     uint32_t *dst = (uint32_t *)lp->lcd_fb + (uint32_t)y * lp->hor_res +

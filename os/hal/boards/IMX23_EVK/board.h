@@ -24,6 +24,13 @@
 #define BOARD_NAME              "NXP i.MX23 EVK (128MB SDRAM)"
 
 /*
+ * Board capabilities: applications gate features on these, not on the
+ * board identifier.
+ */
+#define BOARD_HAS_LCD                   /* LCDIF panel + LRADC touch      */
+#define BOARD_HAS_NAND                  /* GPMI NAND (ROM boot + storage) */
+
+/*
  * SDRAM size: 128MB. Single knob sizing the ChibiOS memory map; the linker
  * script (IMX23.ld) is preprocessed with this board.h. Plain literal (no
  * U/L suffix), valid in both C and linker-script context.
@@ -95,10 +102,16 @@
  */
 #if !defined(__IMX23_LDSCRIPT__)
 
-/* User LEDs: PWM3/PWM4 pads as GPIO_1_29 / GPIO_1_30 (bank 1, pins 29/30). */
-#define BOARD_LED_PORT          GPIOB
-#define BOARD_LED_PAD           30U
-#define BOARD_LED2_PAD          29U
+/* SD slot (SSP0; also carries the ENC28J60 module). No user LEDs on these
+   pads: GPIO_1_29 switches the slot's vddio-sd0 supply and GPIO_1_30 is the
+   write-protect input (Linux imx23-evk.dts). Measured on the EVK: driven
+   high the slot is powered (ENC28J60 link comes up); low or floating it is
+   not, and the ENC28J60 then still answers on SPI, fed through its I/O
+   pins, but its PHY is dead. Linux also ends up driving it high. */
+#define BOARD_SD_POWER_PORT     GPIOB
+#define BOARD_SD_POWER_PAD      29U     /* high = slot powered */
+#define BOARD_SD_WP_PORT        GPIOB
+#define BOARD_SD_WP_PAD         30U
 
 /* LCD 3.3V enable and backlight control, active high. */
 #define BOARD_LCD_POWER_PORT    GPIOB
