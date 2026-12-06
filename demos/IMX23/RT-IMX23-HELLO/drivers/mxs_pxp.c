@@ -16,7 +16,7 @@
 
 /**
  * @file    RT-IMX23-HELLO/drivers/mxs_pxp.c
- * @brief   MXS-family PXP (i.MX23/i.MX28) mem2mem blit/CSC driver (ported from Linux
+ * @brief   i.MX23 PXP mem2mem blit/CSC driver (ported from Linux
  *          drivers/media/platform/nxp/imx23-pxp.c).
  *
  * @addtogroup IMX23
@@ -24,13 +24,8 @@
  */
 
 #include "hal.h"
-#if defined(__has_include)
-#if __has_include("imx23.h")
-#define MXS_DISPLAY_HAVE_IMX23_PORT 1
-#include "imx23.h"   /* CLKCTRL pixel clock, PLL0, IRQ numbers, IMX23_REG */
+#include "imx23.h"
 #include "icoll.h"
-#endif
-#endif
 #include "mxs_pxp.h"
 
 /*===========================================================================*/
@@ -54,9 +49,7 @@ static thread_reference_t done_thread;
 static bool pxp_irq_handler(void) {
   uint32_t stat = MXS_PXP_REG(MXS_PXP_STAT);
 
-#if defined(MXS_DISPLAY_HAVE_IMX23_PORT)
   CH_IRQ_PROLOGUE();
-#endif
 
   /* Acknowledge all IRQ sources. */
   MXS_PXP_REG(MXS_PXP_STAT_CLR) = stat & 0x7U;
@@ -74,11 +67,7 @@ static bool pxp_irq_handler(void) {
     }
   }
 
-#if defined(MXS_DISPLAY_HAVE_IMX23_PORT)
   CH_IRQ_EPILOGUE();
-#else
-  return false;
-#endif
 }
 
 /*===========================================================================*/
@@ -94,12 +83,8 @@ void mxs_pxp_init(void) {
   MXS_PXP_REG(MXS_PXP_CTRL_CLR) = MXS_PXP_CTRL_SFTRST |
                                      MXS_PXP_CTRL_CLKGATE;
 
-#if defined(MXS_DISPLAY_HAVE_IMX23_PORT)
   icoll_register_handler(IMX23_IRQ_PXP, pxp_irq_handler);
-#endif
-#if defined(MXS_DISPLAY_HAVE_IMX23_PORT)
   icoll_irq_enable(IMX23_IRQ_PXP);
-#endif
 }
 
 msg_t mxs_pxp_run(const mxs_pxp_job_t *job, sysinterval_t timeout) {
@@ -178,9 +163,7 @@ msg_t mxs_pxp_run(const mxs_pxp_job_t *job, sysinterval_t timeout) {
                                    (ow << 12) | oh;
 
   /* GO. */
-#if defined(MXS_DISPLAY_HAVE_IMX23_PORT)
   imx23_dma_barrier();
-#endif
   MXS_PXP_REG(MXS_PXP_CTRL) = ctrl;
 
   msg = osalThreadSuspendTimeoutS(&done_thread, timeout);

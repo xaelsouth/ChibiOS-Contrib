@@ -16,7 +16,7 @@
 
 /**
  * @file    RT-IMX23-HELLO/drivers/mxs_lcdif.h
- * @brief   MXS-family LCDIF (i.MX23/i.MX28) (DOTCLK/RGB mode) framebuffer driver.
+ * @brief   i.MX23 LCDIF (DOTCLK/RGB mode) framebuffer driver.
  *
  * @details Programs the LCDIF in dotclock master mode with a 24-bit RGB
  *          bus and XRGB8888 (32bpp) framebuffer in SDRAM. No DMA is

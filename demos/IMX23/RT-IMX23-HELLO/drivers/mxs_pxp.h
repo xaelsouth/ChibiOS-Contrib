@@ -16,7 +16,7 @@
 
 /**
  * @file    RT-IMX23-HELLO/drivers/mxs_pxp.h
- * @brief   MXS-family PXP (i.MX23/i.MX28) (pixel pipeline) mem2mem blit/CSC driver.
+ * @brief   i.MX23 PXP (pixel pipeline) mem2mem blit/CSC driver.
  *
  * @details Minimal port of the Linux imx23-pxp.c programming model:
  *          the S0 input plane is converted (optionally CSC for YUV

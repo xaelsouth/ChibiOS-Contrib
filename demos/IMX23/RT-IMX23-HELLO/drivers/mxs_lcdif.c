@@ -16,21 +16,16 @@
 
 /**
  * @file    RT-IMX23-HELLO/drivers/mxs_lcdif.c
- * @brief   MXS-family LCDIF (i.MX23/i.MX28) driver (ported from U-Boot mxsfb.c / Linux
- *          drivers/gpu/drm/mxsfb for the i.MX23 register layout).
+ * @brief   i.MX23 LCDIF driver (ported from U-Boot mxsfb.c / Linux
+ *          drivers/gpu/drm/mxsfb).
  *
  * @addtogroup IMX23
  * @{
  */
 
 #include "hal.h"
-#if defined(__has_include)
-#if __has_include("imx23.h")
-#define MXS_DISPLAY_HAVE_IMX23_PORT 1
 #include "imx23.h"   /* CLKCTRL pixel clock, PLL0, IRQ numbers, IMX23_REG */
 #include "icoll.h"
-#endif
-#endif
 #include "mxs_lcdif.h"
 
 /*===========================================================================*/
@@ -212,9 +207,7 @@ void mxs_lcdif_init(const mxs_lcdif_timing_t *t, void *fb) {
   lcd->VDCTRL4 |= MXS_LCDIF_VDCTRL4_SYNC_SIGNALS_ON;
 
   /* FIFO clear release, then RUN. */
-#if defined(MXS_DISPLAY_HAVE_IMX23_PORT)
   imx23_dma_barrier();
-#endif
   lcd->CTRL1_CLR = MXS_LCDIF_CTRL1_FIFO_CLEAR;
   lcd->CTRL_SET = MXS_LCDIF_CTRL_RUN;
 }
@@ -227,9 +220,7 @@ void *mxs_lcdif_get_fb(void) {
 void mxs_lcdif_set_fb(void *fb) {
 
   lcd_fb = fb;
-#if defined(MXS_DISPLAY_HAVE_IMX23_PORT)
   imx23_dma_barrier();
-#endif
   MXS_LCDIF->CUR_BUF = (uint32_t)(uintptr_t)fb;
   MXS_LCDIF->NEXT_BUF = (uint32_t)(uintptr_t)fb;
 }
@@ -239,19 +230,13 @@ void mxs_lcdif_set_vsync_callback(void (*cb)(void)) {
   osalSysLock();
   vsync_cb = cb;
   if (cb != NULL) {
-#if defined(MXS_DISPLAY_HAVE_IMX23_PORT)
     icoll_register_handler(IMX23_IRQ_LCDIF0, lcdif_vsync_handler);
-#endif
     MXS_LCDIF->CTRL1_SET = MXS_LCDIF_CTRL1_VSYNC_EDGE_IRQ_EN;
-#if defined(MXS_DISPLAY_HAVE_IMX23_PORT)
     icoll_irq_enable(IMX23_IRQ_LCDIF0);
-#endif
   }
   else {
     MXS_LCDIF->CTRL1_CLR = MXS_LCDIF_CTRL1_VSYNC_EDGE_IRQ_EN;
-#if defined(MXS_DISPLAY_HAVE_IMX23_PORT)
     icoll_irq_disable(IMX23_IRQ_LCDIF0);
-#endif
   }
   osalSysUnlock();
 }
