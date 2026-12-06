@@ -51,14 +51,23 @@
 /* DE high active, HSYNC/VSYNC low, DOTCLK samples on the falling edge. */
 #define IMX23_LCD_FLAGS         0x04U  /* MXS_LCDIF_FLAG_DE_HIGH */
 
-/* 4-wire resistive touch on the LRADC (imx23-evk.dts: 4 wires). Sense
-   pads and raw calibration range for the panel - verify on the
-   actual board with the "adc" shell command and adjust here. */
+/* 4-wire resistive touch on the LRADC (imx23-evk.dts: 4 wires). */
 #define BOARD_TOUCH_X_SENSE     4U      /* XM, sensed for Y coordinate    */
 #define BOARD_TOUCH_Y_SENSE     3U      /* YP, sensed for X coordinate    */
-#define BOARD_TOUCH_RAW_MIN     0U      /* uncalibrated                    */
-#define BOARD_TOUCH_RAW_MAX     4095U   /* uncalibrated                    */
-#define BOARD_TOUCH_INVERT_Y    true    /* observed on the connected panel */
+/* Fallback raw edge values (uncalibrated, Y inverted as observed on the
+   connected panel). Run the "touchcal" shell command and paste the
+   BOARD_TOUCH_CAL_* lines it prints here to replace them. */
+#define BOARD_TOUCH_RAW_LEFT    0
+#define BOARD_TOUCH_RAW_RIGHT   4095
+#define BOARD_TOUCH_RAW_TOP     4095
+#define BOARD_TOUCH_RAW_BOTTOM  0
+/* "touchcal" result on the EVK 4.3" panel (check corner error 12 px). */
+#define BOARD_TOUCH_CAL_A       8169
+#define BOARD_TOUCH_CAL_B       27
+#define BOARD_TOUCH_CAL_C       -2239587
+#define BOARD_TOUCH_CAL_D       -242
+#define BOARD_TOUCH_CAL_E       -4768
+#define BOARD_TOUCH_CAL_F       19287335
 
 /* Optional 4x4 matrix keypad (see devices_lib/keypad/readme.md):
    rows on GPIO bank1 pins 0-3, columns on LRADC pads 4-7. */

@@ -69,6 +69,7 @@
 #include "mxs_pxp.h"
 #include "imx23_lradc.h"
 #include "imx23_lvgl.h"
+#include "imx23_touchcal.h"
 #include "lvgl/lvgl.h"
 #include "keypad.h"
 #endif
@@ -191,6 +192,31 @@ static const mxs_lcdif_timing_t lcd_timing = {
  */
 static imx23_lvgl_t lvgl1;
 static uint16_t lvgl_draw_buf[IMX23_LCD_WIDTH * 40U] IMX23_DMA_BUF;
+
+static const imx23_lradc_ts_t board_touch_ts = {
+  .x_sense = BOARD_TOUCH_X_SENSE,
+  .y_sense = BOARD_TOUCH_Y_SENSE,
+};
+
+/* Touch map: BOARD_TOUCH_CAL_* (printed by "touchcal") when the board
+   defines them, else the raw edge range. */
+static void board_touch_cal(imx23_touch_cal_t *cal) {
+#if defined(BOARD_TOUCH_CAL_A)
+  static const imx23_touch_cal_t board_cal = {
+    BOARD_TOUCH_CAL_A, BOARD_TOUCH_CAL_B, BOARD_TOUCH_CAL_C,
+    BOARD_TOUCH_CAL_D, BOARD_TOUCH_CAL_E, BOARD_TOUCH_CAL_F,
+  };
+  *cal = board_cal;
+#else
+  bool ok = imx23_touch_cal_from_range(cal, BOARD_TOUCH_RAW_LEFT,
+                                       BOARD_TOUCH_RAW_RIGHT,
+                                       BOARD_TOUCH_RAW_TOP,
+                                       BOARD_TOUCH_RAW_BOTTOM,
+                                       IMX23_LCD_WIDTH, IMX23_LCD_HEIGHT);
+  chDbgAssert(ok, "invalid BOARD_TOUCH_RAW_* range");
+  (void)ok;
+#endif
+}
 
 
 static void btn_event_cb(lv_event_t *e) {
@@ -374,13 +400,6 @@ static void lvgl_test_animate(lv_timer_t *timer) {
 }
 
 static void cmd_lvgltest(BaseSequentialStream *chp, int argc, char *argv[]) {
-  static const imx23_lradc_ts_t ts = {
-    .x_sense = BOARD_TOUCH_X_SENSE,
-    .y_sense = BOARD_TOUCH_Y_SENSE,
-    .raw_min = BOARD_TOUCH_RAW_MIN,
-    .raw_max = BOARD_TOUCH_RAW_MAX,
-    .invert_y = BOARD_TOUCH_INVERT_Y,
-  };
   bool touch = (argc == 1) && (strcmp(argv[0], "touch") == 0);
   bool pxp = (argc == 1) && (strcmp(argv[0], "pxp") == 0);
   lv_obj_t *slider;
@@ -406,12 +425,15 @@ static void cmd_lvgltest(BaseSequentialStream *chp, int argc, char *argv[]) {
     lv_timer_create(lvgl_test_animate, 150U, slider);
   }
   if (touch) {
-    imx23_lvgl_add_touch(&lvgl1, &ts);
+    imx23_touch_cal_t cal;
+
+    board_touch_cal(&cal);
+    imx23_lvgl_add_touch(&lvgl1, &board_touch_ts, &cal);
   }
   lvgl_test_started = true;
   imx23_lvgl_start(&lvgl1);
   chprintf(chp, "LVGL started with %s rendering%s\r\n",
-           pxp ? "PXP" : "CPU", touch ? " and uncalibrated touch" : "");
+           pxp ? "PXP" : "CPU", touch ? " and touch" : "");
 }
 
 static void cmd_lvglstat(BaseSequentialStream *chp, int argc, char *argv[]) {
@@ -437,13 +459,77 @@ static void cmd_touchstat(BaseSequentialStream *chp, int argc, char *argv[]) {
     chprintf(chp, "start lvgltest touch first\r\n");
     return;
   }
-  chprintf(chp, "touch samples: pressed=%lu released=%lu transitions=%lu errors=%lu\r\n",
+  chprintf(chp, "touch samples: pressed=%lu released=%lu unstable=%lu errors=%lu\r\n",
            (unsigned long)lvgl1.touch_pressed, (unsigned long)lvgl1.touch_released,
-           (unsigned long)lvgl1.touch_transitions, (unsigned long)lvgl1.touch_errors);
+           (unsigned long)lvgl1.touch_unstable, (unsigned long)lvgl1.touch_errors);
+  chprintf(chp, "debounced transitions=%lu (one press+release = 2)\r\n",
+           (unsigned long)lvgl1.touch_transitions);
+  chprintf(chp, "driver: ok=%lu unstable=%lu released at start=%lu at end=%lu\r\n",
+           (unsigned long)imx23_lradc_touch_stats.ok,
+           (unsigned long)imx23_lradc_touch_stats.unstable,
+           (unsigned long)imx23_lradc_touch_stats.released_at_start,
+           (unsigned long)imx23_lradc_touch_stats.released_at_end);
+  {
+    uint32_t n = lvgl1.touch_log_count, i, first, prev_end = 0U;
+
+    first = (n > IMX23_LVGL_TOUCH_LOG) ? n - IMX23_LVGL_TOUCH_LOG : 0U;
+    for (i = first; i < n; i++) {
+      const imx23_lvgl_press_t *p = &lvgl1.touch_log[i % IMX23_LVGL_TOUCH_LOG];
+
+      chprintf(chp, "  press %lu at %lu ms: %lu ms, %u samples",
+               (unsigned long)i, (unsigned long)p->start_ms,
+               (unsigned long)p->duration_ms, (unsigned)p->samples);
+      if (i > first) {
+        chprintf(chp, ", gap %lu ms", (unsigned long)(p->start_ms - prev_end));
+      }
+      chprintf(chp, "\r\n");
+      prev_end = p->start_ms + p->duration_ms;
+    }
+  }
   chprintf(chp, "ticks: touch=%lu flush=%lu handler=%lu max_handler=%lu flushes=%lu frames=%lu\r\n",
            (unsigned long)lvgl1.touch_ticks, (unsigned long)lvgl1.flush_ticks,
            (unsigned long)lvgl1.handler_ticks, (unsigned long)lvgl1.handler_max_ticks,
            (unsigned long)lvgl1.flushes, (unsigned long)lvgl1.rendered_frames);
+}
+
+static void cmd_touchcal(BaseSequentialStream *chp, int argc, char *argv[]) {
+  static imx23_touchcal_t tc;
+  static const char *const errors[] = {
+    [IMX23_TOUCHCAL_NOT_RUNNING]   = "start lvgltest touch first",
+    [IMX23_TOUCHCAL_TIMEOUT]       = "timed out waiting for a touch",
+    [IMX23_TOUCHCAL_BAD_POINTS]    = "touched points are degenerate",
+    [IMX23_TOUCHCAL_VERIFY_FAILED] = "check corner too far off",
+  };
+  imx23_touchcal_result_t result;
+  unsigned i;
+
+  (void)argv;
+  if (argc != 0) {
+    chprintf(chp, "usage: touchcal\r\n");
+    return;
+  }
+  chprintf(chp, "touch each cross on the LCD (3 to solve, 1 to check)\r\n");
+  result = imx23_touchcal_run(&lvgl1, &tc);
+  if ((result != IMX23_TOUCHCAL_OK) && (result != IMX23_TOUCHCAL_VERIFY_FAILED)) {
+    chprintf(chp, "touchcal: %s\r\n", errors[result]);
+    return;
+  }
+  for (i = 0U; i < 4U; i++) {
+    chprintf(chp, "  target %u (%ld,%ld) raw (%ld,%ld)\r\n", i + 1U,
+             (long)tc.screen[i].x, (long)tc.screen[i].y,
+             (long)tc.raw[i].x, (long)tc.raw[i].y);
+  }
+  chprintf(chp, "check corner error %ld px\r\n", (long)tc.verify_error);
+  if (result != IMX23_TOUCHCAL_OK) {
+    chprintf(chp, "touchcal: %s, keeping the previous map\r\n", errors[result]);
+    return;
+  }
+  chprintf(chp, "calibration applied; to keep it, add to board.h:\r\n"
+           "#define BOARD_TOUCH_CAL_A %ld\r\n#define BOARD_TOUCH_CAL_B %ld\r\n"
+           "#define BOARD_TOUCH_CAL_C %ld\r\n#define BOARD_TOUCH_CAL_D %ld\r\n"
+           "#define BOARD_TOUCH_CAL_E %ld\r\n#define BOARD_TOUCH_CAL_F %ld\r\n",
+           (long)tc.cal.a, (long)tc.cal.b, (long)tc.cal.c,
+           (long)tc.cal.d, (long)tc.cal.e, (long)tc.cal.f);
 }
 #endif
 
@@ -501,16 +587,9 @@ static void cmd_pxp(BaseSequentialStream *chp, int argc, char *argv[]) {
 static void cmd_adc(BaseSequentialStream *chp, int argc, char *argv[]) {
 
   imx23_lradc_init();
-  if (argc >= 1U && strcmp(argv[0], "touch") == 0) {
-    static const imx23_lradc_ts_t ts = {
-      .x_sense = BOARD_TOUCH_X_SENSE,
-      .y_sense = BOARD_TOUCH_Y_SENSE,
-      .raw_min = BOARD_TOUCH_RAW_MIN,
-      .raw_max = BOARD_TOUCH_RAW_MAX,
-      .invert_y = BOARD_TOUCH_INVERT_Y,
-    };
+  if (argc >= 1 && strcmp(argv[0], "touch") == 0) {
     uint16_t xr, yr;
-    int rc = imx23_lradc_touch_read(&ts, &xr, &yr);
+    int rc = imx23_lradc_touch_read(&board_touch_ts, &xr, &yr);
     if (rc == MSG_OK) {
       chprintf(chp, "touch: pressed x_raw=%u y_raw=%u\r\n",
                (unsigned)xr, (unsigned)yr);
@@ -518,12 +597,52 @@ static void cmd_adc(BaseSequentialStream *chp, int argc, char *argv[]) {
     else if (rc == IMX23_LRADC_TOUCH_RELEASED) {
       chprintf(chp, "touch: released\r\n");
     }
+    else if (rc == IMX23_LRADC_TOUCH_UNSTABLE) {
+      chprintf(chp, "touch: pressed, samples unstable\r\n");
+    }
     else {
       chprintf(chp, "touch: conversion failed (%d)\r\n", rc);
     }
     return;
   }
-  if (argc >= 1U) {
+  if (argc >= 1 && strcmp(argv[0], "detect") == 0) {
+    /* Sample the touch-detect comparator every 1 ms; one timeline column
+       per 100 ms: '#' always touched, '+' partly, '.' never. */
+    uint32_t ms = (argc >= 2) ? (uint32_t)strtoul(argv[1], NULL, 0) : 5000U;
+    uint32_t i, on = 0U, col_on = 0U, edges = 0U, run = 0U, max_off = 0U;
+    bool prev = false, first_on = false;
+
+    if (ms > 60000U) {
+      ms = 60000U;
+    }
+    for (i = 0U; i < ms; i++) {
+      bool d = imx23_lradc_touch_detect();
+
+      if (d) {
+        on++;
+        col_on++;
+        first_on = true;
+        run = 0U;
+      }
+      else if (first_on && (++run > max_off)) {
+        max_off = run;
+      }
+      if ((i > 0U) && (d != prev)) {
+        edges++;
+      }
+      prev = d;
+      if ((i % 100U) == 99U) {
+        chprintf(chp, "%c", col_on == 100U ? '#' : col_on > 0U ? '+' : '.');
+        col_on = 0U;
+      }
+      chThdSleepMilliseconds(1U);
+    }
+    chprintf(chp, "\r\ndetect: touched %lu/%lu ms, %lu edges, longest gap after first touch %lu ms\r\n",
+             (unsigned long)on, (unsigned long)ms, (unsigned long)edges,
+             (unsigned long)max_off);
+    return;
+  }
+  if (argc >= 1) {
     unsigned pad = (unsigned)strtoul(argv[0], NULL, 0);
     uint32_t value;
     msg_t result;
@@ -540,7 +659,7 @@ static void cmd_adc(BaseSequentialStream *chp, int argc, char *argv[]) {
              (unsigned long)value, (unsigned long)value);
     return;
   }
-  chprintf(chp, "usage: adc <pad 0-7> | adc touch\r\n");
+  chprintf(chp, "usage: adc <pad 0-7> | adc touch | adc detect [ms]\r\n");
 }
 
 /* "keypad" - scan the matrix keypad (rows GPIO, cols via LRADC). */
@@ -979,13 +1098,13 @@ static void cmd_nand(BaseSequentialStream *chp, int argc, char *argv[]) {
   }
   g = imx23_nand_geo(&IMX23NAND1);
 
-  if (argc < 1U) {
+  if (argc < 1) {
     chprintf(chp, "usage: nand info|erase <blk>|eraseall|scrub yes|scrub full yes|scrub <blk> [full]|markbad <blk>|read <addr> <blk> <page> [len] [raw]|write <addr> <blk> <page> [len] [raw]|bootwrite <ramfs .sb file> [slot 0|1]|bootslot <0|1> <sectors>\r\n");
     return;
   }
 
   /* Re-point the LDLB at an existing boot slot (roll back / switch). */
-  if (strcmp(argv[0], "bootslot") == 0 && argc >= 3U) {
+  if (strcmp(argv[0], "bootslot") == 0 && argc >= 3) {
     uint32_t slot = (uint32_t)strtoul(argv[1], NULL, 0);
     uint32_t sect = (uint32_t)strtoul(argv[2], NULL, 0);
     int rc2;
@@ -1002,8 +1121,8 @@ static void cmd_nand(BaseSequentialStream *chp, int argc, char *argv[]) {
      the ROM boot area: NCB/LDLB/DBBT in the first six search areas, image
      in slot 0 or 1 behind them. The .sb is produced on the host by
      elftosb. */
-  if (strcmp(argv[0], "bootwrite") == 0 && argc >= 2U) {
-    uint32_t sz, slot = (argc >= 3U) ? (uint32_t)strtoul(argv[2], NULL, 0) : 0U;
+  if (strcmp(argv[0], "bootwrite") == 0 && argc >= 2) {
+    uint32_t sz, slot = (argc >= 3) ? (uint32_t)strtoul(argv[2], NULL, 0) : 0U;
     int rc2;
 
     if (!ramfs_file_open(chp, argv[1], &sz)) {
@@ -1175,7 +1294,7 @@ static void cmd_nand(BaseSequentialStream *chp, int argc, char *argv[]) {
     return;
   }
 
-  if (strcmp(argv[0], "markbad") == 0 && argc >= 2U) {
+  if (strcmp(argv[0], "markbad") == 0 && argc >= 2) {
     char *end;
     unsigned long blk = strtoul(argv[1], &end, 0);
 
@@ -1191,7 +1310,7 @@ static void cmd_nand(BaseSequentialStream *chp, int argc, char *argv[]) {
     return;
   }
 
-  if (strcmp(argv[0], "erase") == 0 && argc >= 2U) {
+  if (strcmp(argv[0], "erase") == 0 && argc >= 2) {
     uint32_t blk = (uint32_t)strtoul(argv[1], NULL, 0);
     rc = imx23_nand_erase_block(&IMX23NAND1, blk);
     chprintf(chp, "erase block %lu: %s\r\n", (unsigned long)blk,
@@ -1206,18 +1325,18 @@ static void cmd_nand(BaseSequentialStream *chp, int argc, char *argv[]) {
   }
 
   if ((strcmp(argv[0], "read") == 0 || strcmp(argv[0], "write") == 0) &&
-      argc >= 4U) {
+      argc >= 4) {
     int writing = (strcmp(argv[0], "write") == 0);
     uint8_t *addr = (uint8_t *)(uintptr_t)strtoul(argv[1], NULL, 0);
     uint32_t blk   = (uint32_t)strtoul(argv[2], NULL, 0);
     uint32_t page  = (uint32_t)strtoul(argv[3], NULL, 0);
-    uint32_t len   = (argc >= 5U) ? (uint32_t)strtoul(argv[4], NULL, 0)
+    uint32_t len   = (argc >= 5) ? (uint32_t)strtoul(argv[4], NULL, 0)
                                   : g->page_size;
     int raw = 0;
     uint32_t i, done = 0U;
     uint8_t tmp[IMX23_NAND_MAX_PAGE_SIZE];
 
-    if (argc >= 6U && strcmp(argv[5], "raw") == 0) {
+    if (argc >= 6 && strcmp(argv[5], "raw") == 0) {
       raw = 1;
     }
     if (blk >= g->blocks || page >= g->pages_per_block ||
@@ -1463,7 +1582,7 @@ static void cmd_dcp(BaseSequentialStream *chp, int argc, char *argv[]) {
     return;
   }
 
-  if (argc < 1U) {
+  if (argc < 1) {
     chprintf(chp, "usage: dcp info|sha256 <text>|aes|aes-enc <hexkey> <hexdata>|unique|reencrypt\r\n");
     return;
   }
@@ -1478,7 +1597,7 @@ static void cmd_dcp(BaseSequentialStream *chp, int argc, char *argv[]) {
   }
 
   if (strcmp(argv[0], "sha256") == 0) {
-    const char *msg = (argc >= 2U) ? argv[1] : "abc";
+    const char *msg = (argc >= 2) ? argv[1] : "abc";
     rc = mxs_dcp_sha256(&MXSDCP1, (const uint8_t *)msg, strlen(msg), buf);
     chprintf(chp, "sha256(\"%s\") rc=%d: ", msg, rc);
     for (i = 0U; i < 32U; i++) {
@@ -1669,6 +1788,7 @@ static const ShellCommand commands[] = {
   { "lvglstat", cmd_lvglstat },
   { "pxptest", cmd_pxptest },
   { "touchstat", cmd_touchstat },
+  { "touchcal", cmd_touchcal },
   { "adc", cmd_adc },
 #if defined(NAND_DHARA) && defined(BOARD_ENC28J60)
   { "nandprobe", cmd_nandprobe_serialized },
@@ -1995,21 +2115,18 @@ int main(void) {
   log_line("LCD up: %ux%u @ %lu Hz pixclk", IMX23_LCD_WIDTH, IMX23_LCD_HEIGHT,
            (unsigned long)IMX23_LCD_PIXCLK_HZ);
   (void)lvgl_ui_init();
-  imx23_lvgl_start(&lvgl1);
-  log_line("LVGL %d.%d.%d started, flushes via PXP",
-           LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH);
   {
-    static const imx23_lradc_ts_t ts = {
-      .x_sense = BOARD_TOUCH_X_SENSE,
-      .y_sense = BOARD_TOUCH_Y_SENSE,
-      .raw_min = BOARD_TOUCH_RAW_MIN,
-      .raw_max = BOARD_TOUCH_RAW_MAX,
-      .invert_y = BOARD_TOUCH_INVERT_Y,
-    };
-    imx23_lvgl_add_touch(&lvgl1, &ts);
+    /* Before imx23_lvgl_start(): LVGL has no locking. */
+    imx23_touch_cal_t cal;
+
+    board_touch_cal(&cal);
+    imx23_lvgl_add_touch(&lvgl1, &board_touch_ts, &cal);
     log_line("LVGL touch indev on LRADC (x_sense=%u y_sense=%u)",
              BOARD_TOUCH_X_SENSE, BOARD_TOUCH_Y_SENSE);
   }
+  imx23_lvgl_start(&lvgl1);
+  log_line("LVGL %d.%d.%d started, flushes via PXP",
+           LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH);
 #endif
 
 #if defined(BOARD_ENC28J60) && !IMX23_HELLO_SHELL_ONLY

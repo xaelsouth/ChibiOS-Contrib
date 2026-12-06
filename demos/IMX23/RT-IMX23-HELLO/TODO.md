@@ -18,10 +18,39 @@ work complete.
   while LCDIF and CPU-rendered LVGL were active. PXP-rendered LVGL with
   animated partial updates also worked on the EVK with caches enabled.
 - [ ] Re-enable and validate the full LCD/LVGL/touch build (`SHELL_ONLY=0`).
-- [ ] Fix and calibrate LVGL touch input: with MMU and caches enabled, a
-  stationary hold was stable but a continuous drag produced repeated
-  press/release transitions and erratic slider movement.
+- [x] Calibrate LVGL touch input: `touchcal` (3 corners + 1 check corner)
+  measured raw ~650..3800 on the EVK panel; the result (check error 12 px)
+  is stored as `BOARD_TOUCH_CAL_*` in `board.h`.
+- [x] Touch filtering: trimmed-mean oversampling, unstable reads keep the
+  press, time-based (150 ms) release debounce, 2 ms reads instead of 18 ms.
+  Host tests in `testhal/IMX23/LVGL` (`test_touch`).
+- [ ] Light touches are still missed (some taps, slow drags): the LRADC
+  touch-detect comparator only fires under firm pressure. A firm hold
+  measured 3000/3000 ms detected with no edges (`adc detect`), light
+  touches 0 ms. Replace or supplement it with pressure (Z1/Z2) detection
+  and a tunable threshold. First identify the EVK X+/Y- LRADC pads: driving
+  YP+XM and reading pads 2/5 showed no change.
 - [ ] Implement an `i2c-detect` command to scan for devices on an I2C bus.
+
+## Boot
+
+- [ ] `build_ldlb()` sets the primary and secondary firmware pointers to the
+  same slot, so the BootROM has no fallback if the new image is bad. Point
+  the secondary at the other (last known good) slot.
+
+## Build warnings (shell-only EVK build)
+
+- [ ] `main.c`: unused functions/variables in the shell-only build
+  (`cmd_freq`, `cmd_dcp`, `lcd_vsync_cb`, `pwm_backlight_cfg`,
+  `cmd_backlight`, `cmd_pxp`, `cmd_keypad`, `cmd_tone`, `mac_cfg`,
+  `cmd_mac`, an unused `i`) and an overwritten initializer
+  (`-Woverride-init`) near `pwm_backlight_cfg`.
+- [ ] Port: implicit `boardInit` in `hal.c`; implicit `stGetCounter` in
+  `hal_i2c_lld.c`; unused parameter `g` in `imx23_romboot.c`.
+- [ ] `MXS_PXP_REG` and `MXS_AOUT_REG32` redefined in the demo drivers.
+- [ ] `HAL_USE_*` `-Wundef` warnings from community HAL sources missing in
+  `halconf_community.h`.
+- [ ] Linker: `ch.elf` has a LOAD segment with RWX permissions.
 
 ## NAND
 

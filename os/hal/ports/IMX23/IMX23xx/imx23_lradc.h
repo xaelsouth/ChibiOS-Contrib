@@ -73,7 +73,48 @@
 #define IMX23_LRADC_CTRL4_SELECT(n, pad)    ((uint32_t)(pad) << (4U * (n)))
 #define IMX23_LRADC_CTRL4_SELECT_MASK(n)    (0xFU << (4U * (n)))
 
-#define IMX23_LRADC_TOUCH_RELEASED          1
+/* imx23_lradc_touch_read() results besides MSG_OK and the MSG_* errors. */
+#define IMX23_LRADC_TOUCH_RELEASED          1   /**< no contact               */
+#define IMX23_LRADC_TOUCH_UNSTABLE          2   /**< contact, noisy samples   */
+
+/*===========================================================================*/
+/* Module pre-compile time settings.                                         */
+/*===========================================================================*/
+
+/**
+ * @brief   Conversions per touch axis (after one discarded sample); the
+ *          highest and lowest are dropped and the rest averaged.
+ */
+#if !defined(IMX23_LRADC_TOUCH_SAMPLES) || defined(__DOXYGEN__)
+#define IMX23_LRADC_TOUCH_SAMPLES           6U
+#endif
+
+/**
+ * @brief   Largest spread (raw 12-bit units) of the kept samples within one
+ *          axis; wider spreads mean the contact changed during sampling.
+ */
+#if !defined(IMX23_LRADC_TOUCH_MAX_SPREAD) || defined(__DOXYGEN__)
+#define IMX23_LRADC_TOUCH_MAX_SPREAD        64U
+#endif
+
+/**
+ * @brief   Plate settling time after switching the touch drivers, in us.
+ */
+#if !defined(IMX23_LRADC_TOUCH_SETTLE_US) || defined(__DOXYGEN__)
+#define IMX23_LRADC_TOUCH_SETTLE_US         500U
+#endif
+
+/**
+ * @brief   Time for the touch-detect pull-up to settle after re-arming, in
+ *          us; too short reads a lifted panel as still touched.
+ */
+#if !defined(IMX23_LRADC_TOUCH_DETECT_US) || defined(__DOXYGEN__)
+#define IMX23_LRADC_TOUCH_DETECT_US         1000U
+#endif
+
+#if (IMX23_LRADC_TOUCH_SAMPLES < 3U) || (IMX23_LRADC_TOUCH_SAMPLES > 16U)
+#error "IMX23_LRADC_TOUCH_SAMPLES must be 3..16"
+#endif
 
 /*===========================================================================*/
 /* Module data structures and types.                                         */
@@ -81,15 +122,25 @@
 
 /**
  * @brief   4-wire touch panel wiring (which LRADC pads sense the plates).
- * @note    Defaults target the i.MX23 EVK 4.3" LCD; adjust per board.
+ * @note    Raw results are not scaled; screen calibration belongs to the
+ *          consumer (see the demo's imx23_touch module).
  */
 typedef struct {
   uint8_t x_sense;      /**< LRADC pad sensing the X plate (Y read)        */
   uint8_t y_sense;      /**< LRADC pad sensing the Y plate (X read)        */
-  uint16_t raw_min;     /**< raw value at screen origin (calibration)      */
-  uint16_t raw_max;     /**< raw value at far edge (calibration)           */
-  bool invert_y;        /**< Y plate voltage decreases down the display    */
 } imx23_lradc_ts_t;
+
+/**
+ * @brief   Touch read diagnostics: where reads decided there was no contact.
+ */
+typedef struct {
+  volatile uint32_t released_at_start;  /**< detect low before measuring   */
+  volatile uint32_t released_at_end;    /**< detect low after measuring    */
+  volatile uint32_t unstable;           /**< spread too wide, still down   */
+  volatile uint32_t ok;                 /**< valid coordinates             */
+} imx23_lradc_touch_stats_t;
+
+extern imx23_lradc_touch_stats_t imx23_lradc_touch_stats;
 
 /*===========================================================================*/
 /* External declarations.                                                    */

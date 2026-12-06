@@ -90,23 +90,28 @@ the slider to exercise partial updates; `lvglstat` reports flushes, frames,
 PXP jobs and errors. The test rendered correctly on the EVK with MMU and
 caches enabled. PXP flushes use DMA-coherent tiles because the hardware output
 is packed and its dimensions are in 8-pixel blocks.
-Use `adc touch` for a raw touch reading, or `lvgltest touch` to enable
-uncalibrated touch in the UI. `touchstat` reports
-touch sample counts and cumulative handler, flush, and touch timings in system
-ticks (1 ms in this demo). Touch conversions currently block the LVGL handler
-while the electrodes settle. The LVGL thread defaults to a 512 KiB stack
+Use `adc touch` for a raw touch reading, `adc detect [ms]` for a 1 ms
+timeline of the touch-detect comparator, or `lvgltest touch` to enable touch
+in the UI. `touchstat` reports driver and debounced sample counts, the last 16
+presses with their durations and gaps, and cumulative handler, flush, and
+touch timings in system ticks (1 ms in this demo). A touch read takes about
+2 ms of the LVGL handler; plate settling spins on the microsecond counter.
+`touchcal` (after `lvgltest touch`) shows crosses at three corners, solves an
+affine raw-to-screen map, checks it on the fourth corner and prints
+`BOARD_TOUCH_CAL_*` defines for `board.h`; settings are volatile, so the board
+header is where a calibration persists. The LVGL thread defaults to a 512 KiB stack
 (`IMX23_LVGL_THREAD_STACK`). Both display tests
 use the local U-Boot's 480x272 panel timings and GPIO-controlled panel power
 and backlight, not PWM. The color bars fit the connected panel, although the upstream
 EVK device tree describes an 800x480 Seiko 43WVF1G instead. This mode uses
 the LED rather than console messages for the heartbeat.
 
-On the tested panel, the i.MX23 LRADC touch driver reported press/release and
-plausible X/Y readings. The Y axis is inverted for that panel; touch coordinates
-still need calibration and may differ on other panels. With MMU and caches
-enabled, a stationary hold was detected reliably, but dragging produced repeated
-press/release transitions and the LVGL slider moved erratically. Touch is not
-yet reliable.
+On the tested EVK panel the raw range is about 650..3800 with Y inverted; the
+stored calibration has a 12 px check-corner error. Each axis drops the extreme
+of six samples and averages the rest; noisy reads keep the current press, and a
+release needs 150 ms without contact. Firm presses, holds and drags work. Light
+touches are still missed because the LRADC touch-detect comparator only fires
+under firm pressure; pressure-based detection is listed in `TODO.md`.
 
 For an initial ENC28J60 check in the shell-only EVK image, run `encprobe`.
 It resets the Ethernet chip and reads its status, revision and PHY link over

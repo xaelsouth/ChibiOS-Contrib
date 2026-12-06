@@ -39,6 +39,7 @@
 #include "hal.h"
 #include "mxs_lcdif.h"
 #include "imx23_lradc.h"
+#include "imx23_touch.h"
 #include "lvgl/lvgl.h"
 
 /*===========================================================================*/
@@ -49,6 +50,10 @@
 #define IMX23_LVGL_THREAD_STACK     (512U * 1024U)
 #endif
 
+#if !defined(IMX23_LVGL_TOUCH_LOG) || defined(__DOXYGEN__)
+#define IMX23_LVGL_TOUCH_LOG        16U     /* debounced presses kept      */
+#endif
+
 #if !defined(IMX23_LVGL_THREAD_PRIO) || defined(__DOXYGEN__)
 #define IMX23_LVGL_THREAD_PRIO      (NORMALPRIO + 2U)
 #endif
@@ -56,6 +61,15 @@
 /*===========================================================================*/
 /* Module data structures and types.                                         */
 /*===========================================================================*/
+
+/**
+ * @brief   One debounced press, for touch diagnostics.
+ */
+typedef struct {
+  uint32_t start_ms;                  /* LVGL tick at press              */
+  uint32_t duration_ms;               /* 0 while still pressed           */
+  uint16_t samples;                   /* pressed samples in the press    */
+} imx23_lvgl_press_t;
 
 /**
  * @brief   LVGL-on-i.MX23 port object (one per display).
@@ -71,10 +85,10 @@ typedef struct {
   volatile uint32_t pxp_jobs;
   volatile uint32_t pxp_errors;
   volatile uint32_t touch_errors;     /* failed touch conversions        */
-  volatile uint32_t touch_pressed;
+  volatile uint32_t touch_pressed;    /* raw samples per driver result   */
   volatile uint32_t touch_released;
-  volatile uint32_t touch_transitions;
-  bool          touch_was_pressed;
+  volatile uint32_t touch_unstable;
+  volatile uint32_t touch_transitions;/* debounced press/release edges   */
   volatile uint32_t touch_ticks;
   volatile uint32_t flush_ticks;
   volatile uint32_t handler_ticks;
@@ -82,7 +96,18 @@ typedef struct {
   THD_WORKING_AREA(thd_wa, IMX23_LVGL_THREAD_STACK);
   /* Optional touch (LRADC 4-wire) pointer input. */
   lv_indev_t   *indev;                /* NULL until imx23_lvgl_add_touch */
-  imx23_lradc_ts_t ts;                /* touch wiring + calibration      */
+  imx23_lradc_ts_t ts;                /* touch wiring                    */
+  imx23_touch_cal_t cal;              /* raw -> screen map               */
+  imx23_touch_filter_t filter;        /* debounced state + smoothed raw  */
+  bool          touch_raw_mode;       /* hide touches from LVGL (cal)    */
+  imx23_lvgl_press_t touch_log[IMX23_LVGL_TOUCH_LOG];
+  uint32_t      touch_log_count;      /* presses logged in total         */
+  /* Cross-thread calls executed by the LVGL thread (imx23_lvgl_run). */
+  bool          started;
+  mutex_t       run_lock;
+  binary_semaphore_t run_done;
+  void        (*run_fn)(void *arg);
+  void         *run_arg;
 } imx23_lvgl_t;
 
 /*===========================================================================*/
@@ -96,7 +121,9 @@ extern "C" {
                        void *lcd_fb, void *draw_buf, uint32_t draw_buf_px,
                        bool use_pxp);
   void imx23_lvgl_start(imx23_lvgl_t *lp);
-  void imx23_lvgl_add_touch(imx23_lvgl_t *lp, const imx23_lradc_ts_t *ts);
+  void imx23_lvgl_add_touch(imx23_lvgl_t *lp, const imx23_lradc_ts_t *ts,
+                            const imx23_touch_cal_t *cal);
+  bool imx23_lvgl_run(imx23_lvgl_t *lp, void (*fn)(void *arg), void *arg);
 #ifdef __cplusplus
 }
 #endif

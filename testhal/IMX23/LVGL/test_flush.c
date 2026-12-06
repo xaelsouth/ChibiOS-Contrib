@@ -16,6 +16,7 @@
 #define CH_CFG_ST_FREQUENCY 1000U
 #define IMX23_LVGL_THREAD_PRIO 0
 #define IMX23_LRADC_TOUCH_RELEASED 1
+#define IMX23_LRADC_TOUCH_UNSTABLE 2
 #define LV_COLOR_FORMAT_RGB565 1
 #define LV_DISPLAY_RENDER_MODE_PARTIAL 1
 #define LV_INDEV_STATE_RELEASED 0
@@ -24,6 +25,8 @@
 #define MXS_PXP_S0_FMT_RGB565 4
 #define MXS_PXP_OUT_FMT_RGB888 1
 #define THD_FUNCTION(name, arg) void name(void *arg)
+
+#include "imx23_touch.h"
 
 typedef int msg_t;
 typedef uint32_t systime_t;
@@ -36,8 +39,12 @@ typedef struct {
   int state;
   struct { int32_t x, y; } point;
 } lv_indev_data_t;
-typedef struct { uint8_t x_sense, y_sense; uint16_t raw_min, raw_max; bool invert_y; } imx23_lradc_ts_t;
+typedef struct { uint8_t x_sense, y_sense; } imx23_lradc_ts_t;
+typedef struct { int dummy; } mutex_t;
+typedef struct { int dummy; } binary_semaphore_t;
 typedef struct { uint32_t width, height; } mxs_lcdif_timing_t;
+#define IMX23_LVGL_TOUCH_LOG 16U
+typedef struct { uint32_t start_ms, duration_ms; uint16_t samples; } imx23_lvgl_press_t;
 typedef struct {
   const void *src;
   void *dst;
@@ -50,12 +57,22 @@ typedef struct {
   uint32_t hor_res, ver_res;
   bool use_pxp;
   uint32_t flushes, rendered_frames, pxp_jobs, pxp_errors;
-  uint32_t touch_errors, touch_pressed, touch_released, touch_transitions;
-  bool touch_was_pressed;
+  uint32_t touch_errors, touch_pressed, touch_released, touch_unstable;
+  uint32_t touch_transitions;
   uint32_t touch_ticks, flush_ticks, handler_ticks, handler_max_ticks;
   char thd_wa[1];
   lv_indev_t *indev;
   imx23_lradc_ts_t ts;
+  imx23_touch_cal_t cal;
+  imx23_touch_filter_t filter;
+  bool touch_raw_mode;
+  imx23_lvgl_press_t touch_log[16];
+  uint32_t touch_log_count;
+  bool started;
+  mutex_t run_lock;
+  binary_semaphore_t run_done;
+  void (*run_fn)(void *arg);
+  void *run_arg;
 } imx23_lvgl_t;
 
 static void *lv_display_get_user_data(lv_display_t *d) { return d->user_data; }
@@ -71,6 +88,15 @@ static void *lv_indev_get_user_data(lv_indev_t *d) { return d->user_data; }
 static int imx23_lradc_touch_read(const imx23_lradc_ts_t *t, uint16_t *x, uint16_t *y) {
   (void)t; (void)x; (void)y; return IMX23_LRADC_TOUCH_RELEASED;
 }
+static void chMtxObjectInit(mutex_t *m) { (void)m; }
+static void chMtxLock(mutex_t *m) { (void)m; }
+static void chMtxUnlock(mutex_t *m) { (void)m; }
+static void chBSemObjectInit(binary_semaphore_t *b, bool t) { (void)b; (void)t; }
+static msg_t chBSemWait(binary_semaphore_t *b) { (void)b; return MSG_OK; }
+static void chBSemSignalI(binary_semaphore_t *b) { (void)b; }
+static void chSysLock(void) {}
+static void chSysUnlock(void) {}
+static void chSchRescheduleS(void) {}
 static void chRegSetThreadName(const char *n) { (void)n; }
 static void lv_timer_handler(void) {}
 static void chThdSleepMilliseconds(unsigned ms) { (void)ms; }

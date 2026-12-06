@@ -138,47 +138,63 @@ static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area,
 /* Touch callback runs on the LVGL handler thread. */
 static void touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data) {
   imx23_lvgl_t *lp = (imx23_lvgl_t *)lv_indev_get_user_data(indev);
-  uint16_t xr, yr;
-  int32_t v;
+  uint16_t xr = 0U, yr = 0U;
+  imx23_touch_sample_t sample;
+  bool was_pressed = lp->filter.pressed;
+  imx23_lvgl_press_t *press;
+  uint32_t now;
+  int32_t x, y;
   systime_t started = chVTGetSystemTimeX();
   int result = imx23_lradc_touch_read(&lp->ts, &xr, &yr);
-  bool pressed = result == MSG_OK && lp->ts.raw_max > lp->ts.raw_min;
 
   lp->touch_ticks += chVTTimeElapsedSinceX(started);
-  if (pressed) {
+  if (result == MSG_OK) {
+    sample = IMX23_TOUCH_PRESSED;
     lp->touch_pressed++;
   }
-  else {
+  else if (result == IMX23_LRADC_TOUCH_RELEASED) {
+    sample = IMX23_TOUCH_RELEASED;
     lp->touch_released++;
   }
-  if (pressed != lp->touch_was_pressed) {
-    lp->touch_transitions++;
-    lp->touch_was_pressed = pressed;
+  else if (result == IMX23_LRADC_TOUCH_UNSTABLE) {
+    sample = IMX23_TOUCH_UNSTABLE;
+    lp->touch_unstable++;
+  }
+  else {
+    sample = IMX23_TOUCH_ERROR;
+    lp->touch_errors++;
   }
 
-  if (!pressed) {
-    if ((result != MSG_OK && result != IMX23_LRADC_TOUCH_RELEASED) ||
-        (lp->ts.raw_max <= lp->ts.raw_min)) {
-      lp->touch_errors++;
+  now = lvgl_tick_cb();
+  if (imx23_touch_filter_update(&lp->filter, sample, xr, yr, now) !=
+      was_pressed) {
+    lp->touch_transitions++;
+    if (!was_pressed) {
+      press = &lp->touch_log[lp->touch_log_count % IMX23_LVGL_TOUCH_LOG];
+      press->start_ms = now;
+      press->duration_ms = 0U;
+      press->samples = 0U;
+      lp->touch_log_count++;
     }
+    else {
+      press = &lp->touch_log[(lp->touch_log_count - 1U) % IMX23_LVGL_TOUCH_LOG];
+      press->duration_ms = now - press->start_ms;
+    }
+  }
+  if ((sample == IMX23_TOUCH_PRESSED) && (lp->touch_log_count > 0U)) {
+    press = &lp->touch_log[(lp->touch_log_count - 1U) % IMX23_LVGL_TOUCH_LOG];
+    press->samples++;
+  }
+  if (!lp->filter.pressed || lp->touch_raw_mode) {
     data->state = LV_INDEV_STATE_RELEASED;
     return;
   }
+  /* LVGL keeps the last point while released, so only update it here. */
+  imx23_touch_cal_apply(&lp->cal, lp->filter.raw_x, lp->filter.raw_y,
+                        (int32_t)lp->hor_res, (int32_t)lp->ver_res, &x, &y);
   data->state = LV_INDEV_STATE_PRESSED;
-  v = (int32_t)xr - lp->ts.raw_min;
-  if (v < 0) v = 0;
-  if (v > (int32_t)(lp->ts.raw_max - lp->ts.raw_min))
-    v = (int32_t)(lp->ts.raw_max - lp->ts.raw_min);
-  data->point.x = (lv_coord_t)((v * (int32_t)(lp->hor_res - 1U)) /
-                               (int32_t)(lp->ts.raw_max - lp->ts.raw_min));
-  v = (int32_t)yr - lp->ts.raw_min;
-  if (v < 0) v = 0;
-  if (v > (int32_t)(lp->ts.raw_max - lp->ts.raw_min))
-    v = (int32_t)(lp->ts.raw_max - lp->ts.raw_min);
-  if (lp->ts.invert_y)
-    v = (int32_t)(lp->ts.raw_max - lp->ts.raw_min) - v;
-  data->point.y = (lv_coord_t)((v * (int32_t)(lp->ver_res - 1U)) /
-                               (int32_t)(lp->ts.raw_max - lp->ts.raw_min));
+  data->point.x = (lv_coord_t)x;
+  data->point.y = (lv_coord_t)y;
 }
 
 /* LVGL handler thread. */
@@ -189,7 +205,19 @@ static THD_FUNCTION(imx23_lvgl_thread, arg) {
   while (true) {
     systime_t started = chVTGetSystemTimeX();
     sysinterval_t elapsed;
+    void (*fn)(void *);
 
+    chSysLock();
+    fn = lp->run_fn;
+    chSysUnlock();
+    if (fn != NULL) {
+      fn(lp->run_arg);
+      chSysLock();
+      lp->run_fn = NULL;
+      chBSemSignalI(&lp->run_done);
+      chSchRescheduleS();
+      chSysUnlock();
+    }
     lv_timer_handler();
     elapsed = chVTTimeElapsedSinceX(started);
     lp->handler_ticks += elapsed;
@@ -214,6 +242,8 @@ void imx23_lvgl_init(imx23_lvgl_t *lp, const mxs_lcdif_timing_t *timing,
   lp->hor_res = timing->width;
   lp->ver_res = timing->height;
   lp->use_pxp = use_pxp;
+  chMtxObjectInit(&lp->run_lock);
+  chBSemObjectInit(&lp->run_done, true);
 
   if (!lv_ready) {
     lv_init();
@@ -238,14 +268,44 @@ void imx23_lvgl_init(imx23_lvgl_t *lp, const mxs_lcdif_timing_t *timing,
 void imx23_lvgl_start(imx23_lvgl_t *lp) {
 
   lv_tick_set_cb(lvgl_tick_cb);
+  lp->started = true;
   chThdCreateStatic(lp->thd_wa, sizeof(lp->thd_wa), IMX23_LVGL_THREAD_PRIO,
                     imx23_lvgl_thread, lp);
 }
 
-void imx23_lvgl_add_touch(imx23_lvgl_t *lp, const imx23_lradc_ts_t *ts) {
+/**
+ * @brief   Runs fn(arg) on the LVGL thread and waits for it to return.
+ * @details LVGL is built without OS locking, so other threads must not
+ *          call into it directly once the port is started.
+ * @return  false if the LVGL thread is not running.
+ */
+bool imx23_lvgl_run(imx23_lvgl_t *lp, void (*fn)(void *arg), void *arg) {
+
+  if (!lp->started) {
+    return false;
+  }
+  chMtxLock(&lp->run_lock);
+  chSysLock();
+  lp->run_arg = arg;
+  lp->run_fn = fn;
+  chSysUnlock();
+  (void)chBSemWait(&lp->run_done);
+  chMtxUnlock(&lp->run_lock);
+  return true;
+}
+
+/**
+ * @brief   Adds the LRADC touch panel as an LVGL pointer.
+ * @note    Call before imx23_lvgl_start(). Replace lp->cal later only from
+ *          the LVGL thread (imx23_lvgl_run).
+ */
+void imx23_lvgl_add_touch(imx23_lvgl_t *lp, const imx23_lradc_ts_t *ts,
+                          const imx23_touch_cal_t *cal) {
 
   imx23_lradc_init();
   lp->ts = *ts;
+  lp->cal = *cal;
+  imx23_touch_filter_reset(&lp->filter);
   lp->indev = lv_indev_create();
   lv_indev_set_type(lp->indev, LV_INDEV_TYPE_POINTER);
   lv_indev_set_read_cb(lp->indev, touch_read_cb);

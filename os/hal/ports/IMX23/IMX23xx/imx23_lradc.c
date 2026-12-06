@@ -32,11 +32,34 @@
 
 #define IMX23_REG32(addr)   (*(volatile uint32_t *)(addr))
 
+/* A conversion completes in microseconds; poll this many times before
+   falling back to sleeping a tick. */
+#define LRADC_SPIN_POLLS    2000U
+
+/* Free-running microsecond counter. */
+#define IMX23_DIGCTL_MICROSECONDS   (IMX23_DIGCTL_BASE + 0xC0U)
+
 static MUTEX_DECL(lradc_mutex);
+
+imx23_lradc_touch_stats_t imx23_lradc_touch_stats;
 
 /*===========================================================================*/
 /* Module local functions.                                                   */
 /*===========================================================================*/
+
+/* Short delays spin on the microsecond counter; whole ticks are too coarse
+   for plate settling and would stall the caller for milliseconds. */
+static void lradc_delay_us(uint32_t us) {
+  uint32_t t0;
+
+  if (us >= 2000U) {
+    chThdSleepMicroseconds(us);
+    return;
+  }
+  t0 = IMX23_REG32(IMX23_DIGCTL_MICROSECONDS);
+  while ((IMX23_REG32(IMX23_DIGCTL_MICROSECONDS) - t0) < us) {
+  }
+}
 
 /* Caller holds lradc_mutex. */
 static msg_t lradc_convert(uint8_t pad, sysinterval_t timeout, uint32_t *value) {
@@ -50,6 +73,12 @@ static msg_t lradc_convert(uint8_t pad, sysinterval_t timeout, uint32_t *value) 
   IMX23_REG_CLR(IMX23_LRADC_CTRL1, IMX23_LRADC_CTRL1_LRADC_IRQ(0U));
   IMX23_REG_SET(IMX23_LRADC_CTRL0, 1U);
 
+  for (uint32_t spin = 0U; spin < LRADC_SPIN_POLLS; spin++) {
+    if ((IMX23_REG32(IMX23_LRADC_CTRL1) &
+         IMX23_LRADC_CTRL1_LRADC_IRQ(0U)) != 0U) {
+      break;
+    }
+  }
   while ((IMX23_REG32(IMX23_LRADC_CTRL1) &
           IMX23_LRADC_CTRL1_LRADC_IRQ(0U)) == 0U) {
     if ((timeout != TIME_INFINITE) &&
@@ -62,6 +91,44 @@ static msg_t lradc_convert(uint8_t pad, sysinterval_t timeout, uint32_t *value) 
 
   *value = IMX23_REG32(IMX23_LRADC_CH(0U)) & IMX23_LRADC_CH_VALUE_MASK;
   IMX23_REG_CLR(IMX23_LRADC_CTRL1, IMX23_LRADC_CTRL1_LRADC_IRQ(0U));
+  return MSG_OK;
+}
+
+/*
+ * Caller holds lradc_mutex and has switched the plate drivers. Discards one
+ * conversion, takes IMX23_LRADC_TOUCH_SAMPLES more, drops the highest and
+ * lowest and averages the rest; reports IMX23_LRADC_TOUCH_UNSTABLE when the
+ * kept samples still spread too widely.
+ */
+static int lradc_touch_axis(uint8_t pad, uint32_t *value) {
+  uint32_t v[IMX23_LRADC_TOUCH_SAMPLES], t, sum = 0U;
+  uint32_t i, j;
+  msg_t result;
+
+  result = lradc_convert(pad, TIME_MS2I(10), &t);
+  for (i = 0U; (result == MSG_OK) && (i < IMX23_LRADC_TOUCH_SAMPLES); i++) {
+    result = lradc_convert(pad, TIME_MS2I(10), &v[i]);
+  }
+  if (result != MSG_OK) {
+    return result;
+  }
+  /* Insertion sort; at most 16 entries. */
+  for (i = 1U; i < IMX23_LRADC_TOUCH_SAMPLES; i++) {
+    t = v[i];
+    for (j = i; (j > 0U) && (v[j - 1U] > t); j--) {
+      v[j] = v[j - 1U];
+    }
+    v[j] = t;
+  }
+  if ((v[IMX23_LRADC_TOUCH_SAMPLES - 2U] - v[1]) >
+      IMX23_LRADC_TOUCH_MAX_SPREAD) {
+    return IMX23_LRADC_TOUCH_UNSTABLE;
+  }
+  for (i = 1U; i < IMX23_LRADC_TOUCH_SAMPLES - 1U; i++) {
+    sum += v[i];
+  }
+  *value = (sum + (IMX23_LRADC_TOUCH_SAMPLES - 2U) / 2U) /
+           (IMX23_LRADC_TOUCH_SAMPLES - 2U);
   return MSG_OK;
 }
 
@@ -105,7 +172,7 @@ bool imx23_lradc_touch_detect(void) {
 int imx23_lradc_touch_read(const imx23_lradc_ts_t *ts, uint16_t *x_raw,
                            uint16_t *y_raw) {
   uint32_t x, y;
-  msg_t result;
+  int result;
 
   if ((ts == NULL) || (x_raw == NULL) || (y_raw == NULL) ||
       (ts->x_sense > 7U) || (ts->y_sense > 7U)) {
@@ -114,6 +181,7 @@ int imx23_lradc_touch_read(const imx23_lradc_ts_t *ts, uint16_t *x_raw,
   chMtxLock(&lradc_mutex);
   if ((IMX23_REG32(IMX23_LRADC_STATUS) &
        IMX23_LRADC_STATUS_TOUCH_DETECT_RAW) == 0U) {
+    imx23_lradc_touch_stats.released_at_start++;
     chMtxUnlock(&lradc_mutex);
     return IMX23_LRADC_TOUCH_RELEASED;
   }
@@ -121,26 +189,33 @@ int imx23_lradc_touch_read(const imx23_lradc_ts_t *ts, uint16_t *x_raw,
   IMX23_REG_CLR(IMX23_LRADC_CTRL0, IMX23_LRADC_CTRL0_TOUCH_MASK);
   IMX23_REG_SET(IMX23_LRADC_CTRL0, IMX23_LRADC_CTRL0_XP |
                                    IMX23_LRADC_CTRL0_XM);
-  chThdSleepMilliseconds(5U);
-  result = lradc_convert(ts->y_sense, TIME_MS2I(10), &x);
+  lradc_delay_us(IMX23_LRADC_TOUCH_SETTLE_US);
+  result = lradc_touch_axis(ts->y_sense, &x);
 
   if (result == MSG_OK) {
     IMX23_REG_CLR(IMX23_LRADC_CTRL0, IMX23_LRADC_CTRL0_TOUCH_MASK);
     IMX23_REG_SET(IMX23_LRADC_CTRL0, IMX23_LRADC_CTRL0_YP |
                                      IMX23_LRADC_CTRL0_YM);
-    chThdSleepMilliseconds(5U);
-    result = lradc_convert(ts->x_sense, TIME_MS2I(10), &y);
+    lradc_delay_us(IMX23_LRADC_TOUCH_SETTLE_US);
+    result = lradc_touch_axis(ts->x_sense, &y);
   }
 
   IMX23_REG_CLR(IMX23_LRADC_CTRL0, IMX23_LRADC_CTRL0_TOUCH_MASK);
   IMX23_REG_SET(IMX23_LRADC_CTRL0, IMX23_LRADC_CTRL0_TOUCH_DETECT_EN);
-  chThdSleepMilliseconds(5U);
-  if (result == MSG_OK) {
+  lradc_delay_us(IMX23_LRADC_TOUCH_DETECT_US);
+  /* Lifting during the conversions also shows up as unstable samples;
+     the detect line decides which of the two it was. */
+  if ((result == MSG_OK) || (result == IMX23_LRADC_TOUCH_UNSTABLE)) {
     if ((IMX23_REG32(IMX23_LRADC_STATUS) &
          IMX23_LRADC_STATUS_TOUCH_DETECT_RAW) == 0U) {
       result = IMX23_LRADC_TOUCH_RELEASED;
+      imx23_lradc_touch_stats.released_at_end++;
+    }
+    else if (result == IMX23_LRADC_TOUCH_UNSTABLE) {
+      imx23_lradc_touch_stats.unstable++;
     }
     else {
+      imx23_lradc_touch_stats.ok++;
       *x_raw = (uint16_t)x;
       *y_raw = (uint16_t)y;
     }
