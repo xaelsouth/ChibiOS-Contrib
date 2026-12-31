@@ -66,8 +66,53 @@
 #define EFR32_FSRCOCLK                   20000000UL
 #define EFR32_LFRCOCLK                   32768UL
 #define EFR32_ULFRCOCLK                  1000UL
-#if !defined(EFR32_HFRCODPLL_FREQ)
-#define EFR32_HFRCODPLL_FREQ             19000000UL   /* reset default HFRCO band */
+
+/* HFRCOEM23 is a separate oscillator, it stays in its reset default band. */
+#define EFR32_HFRCOEM23_FREQ             19000000UL
+
+#define EFR32_PCLK_MAX_FREQ              50000000UL
+#define EFR32_RHCLK_MAX_FREQ             40000000UL
+
+/*
+ * HFRCODPLL band: index of the factory calibration in DEVINFO->HFRCODPLLCAL[]
+ * and oscillator output divider. 1, 2 and 4 MHz share one calibration.
+ */
+#if (EFR32_HFRCODPLL_FREQ == 1000000UL) || defined(__DOXYGEN__)
+#define EFR32_HFRCODPLL_CAL_INDEX        0U
+#define EFR32_HFRCODPLL_CLKDIV           HFRCO_CAL_CLKDIV_DIV4
+#elif EFR32_HFRCODPLL_FREQ == 2000000UL
+#define EFR32_HFRCODPLL_CAL_INDEX        0U
+#define EFR32_HFRCODPLL_CLKDIV           HFRCO_CAL_CLKDIV_DIV2
+#elif EFR32_HFRCODPLL_FREQ == 4000000UL
+#define EFR32_HFRCODPLL_CAL_INDEX        0U
+#elif EFR32_HFRCODPLL_FREQ == 7000000UL
+#define EFR32_HFRCODPLL_CAL_INDEX        3U
+#elif EFR32_HFRCODPLL_FREQ == 13000000UL
+#define EFR32_HFRCODPLL_CAL_INDEX        6U
+#elif EFR32_HFRCODPLL_FREQ == 16000000UL
+#define EFR32_HFRCODPLL_CAL_INDEX        7U
+#elif EFR32_HFRCODPLL_FREQ == 19000000UL
+#define EFR32_HFRCODPLL_CAL_INDEX        8U
+#elif EFR32_HFRCODPLL_FREQ == 26000000UL
+#define EFR32_HFRCODPLL_CAL_INDEX        10U
+#elif EFR32_HFRCODPLL_FREQ == 32000000UL
+#define EFR32_HFRCODPLL_CAL_INDEX        11U
+#elif EFR32_HFRCODPLL_FREQ == 38000000UL
+#define EFR32_HFRCODPLL_CAL_INDEX        12U
+#elif EFR32_HFRCODPLL_FREQ == 48000000UL
+#define EFR32_HFRCODPLL_CAL_INDEX        13U
+#elif EFR32_HFRCODPLL_FREQ == 56000000UL
+#define EFR32_HFRCODPLL_CAL_INDEX        14U
+#elif EFR32_HFRCODPLL_FREQ == 64000000UL
+#define EFR32_HFRCODPLL_CAL_INDEX        15U
+#elif EFR32_HFRCODPLL_FREQ == 80000000UL
+#define EFR32_HFRCODPLL_CAL_INDEX        16U
+#else
+#error "EFR32_HFRCODPLL_FREQ must be a calibrated band: 1, 2, 4, 7, 13, 16, 19, 26, 32, 38, 48, 56, 64 or 80 MHz"
+#endif
+
+#if !defined(EFR32_HFRCODPLL_CLKDIV)
+#define EFR32_HFRCODPLL_CLKDIV           HFRCO_CAL_CLKDIV_DIV1
 #endif
 
 #define EFR32_EM01_VSCALESEL_1V0         (1U << 0)
@@ -105,9 +150,10 @@
 #define EFR32_RHPRE_DIV1                 (0U << 16)  /**< Radio HCLK is HCLK divided by 1 */
 #define EFR32_RHPRE_DIV2                 (1U << 16)  /**< Radio HCLK is HCLK divided by 2 */
 
-#define EFR32_HFRCOPRE_DIV1              (0U << 24)  /**< HFRCO clock is divided by 1  */
-#define EFR32_HFRCOPRE_DIV2              (1U << 24)  /**< HFRCO clock is divided by 2  */
-#define EFR32_HFRCOPRE_DIV4              (2U << 24)  /**< HFRCO clock is divided by 4  */
+/* Not in CMU_SYSCLKCTRL: written to the CLKDIV field of HFRCOEM23->CAL. */
+#define EFR32_HFRCOPRE_DIV1              (0U << 24)  /**< HFRCOEM23 is divided by 1    */
+#define EFR32_HFRCOPRE_DIV2              (1U << 24)  /**< HFRCOEM23 is divided by 2    */
+#define EFR32_HFRCOPRE_DIV4              (2U << 24)  /**< HFRCOEM23 is divided by 4    */
 
 /**
  * @brief   System clock source.
@@ -168,15 +214,30 @@
  */
 #if (EFR32_HFRCOPRE == EFR32_HFRCOPRE_DIV1) || defined(__DOXYGEN__)
 #define EFR32_HFRCODPLLCLK         (EFR32_HFRCODPLL_FREQ / 1)
-#define EFR32_HFRCOEM23CLK         (EFR32_HFRCODPLL_FREQ / 1)
+#define EFR32_HFRCOEM23CLK         (EFR32_HFRCOEM23_FREQ / 1)
 #elif EFR32_HFRCOPRE == EFR32_HFRCOPRE_DIV2
 #define EFR32_HFRCODPLLCLK         (EFR32_HFRCODPLL_FREQ / 1)
-#define EFR32_HFRCOEM23CLK         (EFR32_HFRCODPLL_FREQ / 2)
+#define EFR32_HFRCOEM23CLK         (EFR32_HFRCOEM23_FREQ / 2)
 #elif EFR32_HFRCOPRE == EFR32_HFRCOPRE_DIV4
 #define EFR32_HFRCODPLLCLK         (EFR32_HFRCODPLL_FREQ / 1)
-#define EFR32_HFRCOEM23CLK         (EFR32_HFRCODPLL_FREQ / 4)
+#define EFR32_HFRCOEM23CLK         (EFR32_HFRCOEM23_FREQ / 4)
 #else
 #error "invalid EFR32_HFRCOPRE value specified"
+#endif
+
+#if EFR32_HFRCODPLL_ENABLED
+#else
+#if EFR32_SYSCLKSEL == EFR32_SYSCLKSEL_HFRCODPLL
+#error "HFRCODPLL is not enabled, required by EFR32_SYSCLKSEL"
+#endif
+#endif
+
+#if EFR32_PCLK > EFR32_PCLK_MAX_FREQ
+#error "EFR32_PCLK exceeds 50 MHz, set EFR32_PPRE to EFR32_PPRE_DIV2"
+#endif
+
+#if EFR32_RHCLK > EFR32_RHCLK_MAX_FREQ
+#error "EFR32_RHCLK exceeds 40 MHz, set EFR32_RHPRE to EFR32_RHPRE_DIV2"
 #endif
 
 #if EFR32_HFXO_ENABLED
@@ -205,13 +266,20 @@
 /*===========================================================================*/
 
 /*
- * EM0/EM1 voltage scale: the lowest level supporting the configured HCLK
- * is derived automatically (1V0 up to 40 MHz, 1V1 up to
+ * EM0/EM1 voltage scale: the lowest level supporting the configured SYSCLK
+ * and HFRCODPLL (it also feeds peripherals directly) is derived automatically (1V0 up to 40 MHz, 1V1 up to
  * VSCALE_1V1_MAX_FREQ).  Override by defining EFR32_EM01VSCALE_SEL in
  * mcuconf.h.
  */
+#if (EFR32_SYSCLK > VSCALE_1V0_MAX_FREQ) ||                                 \
+    (EFR32_HFRCODPLL_ENABLED && (EFR32_HFRCODPLL_FREQ > VSCALE_1V0_MAX_FREQ))
+#define EFR32_EM01_NEEDS_1V1            TRUE
+#else
+#define EFR32_EM01_NEEDS_1V1            FALSE
+#endif
+
 #if !defined(EFR32_EM01VSCALE_SEL)
-#if EFR32_HCLK > VSCALE_1V0_MAX_FREQ
+#if EFR32_EM01_NEEDS_1V1
 #define EFR32_EM01VSCALE_SEL            EFR32_EM01_VSCALESEL_1V1
 #else
 #define EFR32_EM01VSCALE_SEL            EFR32_EM01_VSCALESEL_1V0
@@ -256,8 +324,8 @@
 
 #if (EFR32_HCLK > VSCALE_1V1_MAX_FREQ)
 #error "EFR32_HCLK must be lower than VSCALE_1V1_MAX_FREQ"
-#elif (EFR32_HCLK > VSCALE_1V0_MAX_FREQ) && (EFR32_EM01VSCALE_SEL != EFR32_EM01_VSCALESEL_1V1)
-#error "EFR32_EM01VSCALE_SEL must be set to EFR32_EM01_VSCALESEL_1V1 when HCLK > 40 MHz"
+#elif EFR32_EM01_NEEDS_1V1 && (EFR32_EM01VSCALE_SEL != EFR32_EM01_VSCALESEL_1V1)
+#error "EFR32_EM01VSCALE_SEL must be set to EFR32_EM01_VSCALESEL_1V1 when SYSCLK or HFRCODPLL > 40 MHz"
 #endif
 
 /*
@@ -271,27 +339,29 @@
 #endif
 
 /*
- * Flash read wait states (MSC_READCTRL.MODE), derived from HCLK:
- * WS0 for HCLK <= 40 MHz, WS1 for HCLK <= 80 MHz (requires EM01 vscale 1V1,
- * enforced above).  hal_lld.c programs this into MSC->READCTRL at boot;
- * the reset default WS2 is always safe.  Override by defining
- * EFR32_MSC_READCTRL_MODE (shifted value, e.g. (0UL << 20) for WS0).
+ * Flash read wait states (MSC_READCTRL.MODE), derived from SYSCLK (the HCLK
+ * prescaler does not relax the flash timing):
+ * WS0 up to 40 MHz at EM01 vscale 1V1 but only up to 20 MHz at 1V0, WS1 up to
+ * 80 MHz.  hal_lld.c programs this into MSC->READCTRL at boot; the reset
+ * default WS2 is always safe.  Override by defining EFR32_MSC_READCTRL_MODE
+ * (shifted value, e.g. (0UL << 20) for WS0).
  */
+#if EFR32_EM01VSCALE_SEL == EFR32_EM01_VSCALESEL_1V1
 #define EFR32_FLASH_WS0_MAX_FREQ   40000000UL
-#define EFR32_FLASH_WS1_MAX_FREQ   VSCALE_1V1_MAX_FREQ
+#else
+#define EFR32_FLASH_WS0_MAX_FREQ   20000000UL
+#endif
 
 #if !defined(EFR32_MSC_READCTRL_MODE)
-#if EFR32_HCLK <= EFR32_FLASH_WS0_MAX_FREQ
+#if EFR32_SYSCLK <= EFR32_FLASH_WS0_MAX_FREQ
 #define EFR32_MSC_READCTRL_MODE    (0UL << 20)   /* WS0: zero wait states */
-#elif EFR32_HCLK <= EFR32_FLASH_WS1_MAX_FREQ
-#define EFR32_MSC_READCTRL_MODE    (1UL << 20)   /* WS1: one wait state */
 #else
-#define EFR32_MSC_READCTRL_MODE    (2UL << 20)   /* WS2: safe default */
+#define EFR32_MSC_READCTRL_MODE    (1UL << 20)   /* WS1: one wait state */
 #endif
 #endif
 
-#if (EFR32_HCLK > EFR32_FLASH_WS0_MAX_FREQ) && (EFR32_MSC_READCTRL_MODE == (0UL << 20))
-#error "WS0 flash wait states are not allowed above 40 MHz HCLK"
+#if (EFR32_SYSCLK > EFR32_FLASH_WS0_MAX_FREQ) && (EFR32_MSC_READCTRL_MODE == (0UL << 20))
+#error "WS0 flash wait states are not allowed above EFR32_FLASH_WS0_MAX_FREQ"
 #endif
 
 #define EFR32_EM01GRPACLKSEL_NOCLOCK     (1u << 0)
@@ -432,7 +502,7 @@
  * @note    The frequency reported for each point is derived from the
  *          compile-time clock configuration (mcuconf.h/board.h). When
  *          HAL_LLD_USE_CLOCK_MANAGEMENT is enabled, the SYSCLK/HCLK/PCLK/
- *          RHCLK/HFRCOEM23 points are updated at run-time by
+ *          RHCLK points are updated at run-time by
  *          hal_lld_clock_switch_mode().
  * @{
  */
@@ -475,9 +545,8 @@
  * @brief   Type of a clock configuration structure.
  * @details Carries the run-time switchable part of the clock tree, i.e.
  *          the fields of the CMU_SYSCLKCTRL register: SYSCLK source
- *          (EFR32_SYSCLKSEL_*), HCLK/PCLK/RHCLK prescalers (EFR32_HPRE_*,
- *          EFR32_PPRE_*, EFR32_RHPRE_*) and the HFRCO prescaler
- *          (EFR32_HFRCOPRE_*).
+ *          (EFR32_SYSCLKSEL_*) and HCLK/PCLK/RHCLK prescalers (EFR32_HPRE_*,
+ *          EFR32_PPRE_*, EFR32_RHPRE_*).
  */
 typedef struct {
   uint32_t          sysclkctrl;   /**< Value for the CMU_SYSCLKCTRL register. */

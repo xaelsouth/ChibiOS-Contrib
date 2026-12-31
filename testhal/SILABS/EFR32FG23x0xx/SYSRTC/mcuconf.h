@@ -49,6 +49,7 @@
 #define EFR32_ULFRCO_ENABLED                FALSE
 #define EFR32_FSRCO_ENABLED                 FALSE
 #define EFR32_HFRCODPLL_ENABLED             TRUE
+#define EFR32_HFRCODPLL_FREQ                19000000UL
 #define EFR32_HFRCOEM23_ENABLED             TRUE
 #define EFR32_HFXO_ENABLED                  FALSE
 #define EFR32_SYSCLKSEL                     EFR32_SYSCLKSEL_HFRCODPLL

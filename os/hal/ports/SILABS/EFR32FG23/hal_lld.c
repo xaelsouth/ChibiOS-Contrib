@@ -35,12 +35,22 @@
 #if defined(HAL_LLD_USE_CLOCK_MANAGEMENT) && !defined(__DOXYGEN__)
 /**
  * @brief   Post-reset configuration, must be implemented.
- * @details After reset SYSCLK runs from HFRCODPLL (HFRCO 19 MHz passed
- *          through the PLL) with all prescalers at /1.
+ * @details SYSCLK runs from HFRCODPLL as after reset, with the smallest
+ *          prescalers allowed for EFR32_HFRCODPLL_FREQ. The oscillator band
+ *          is not switched back to the 19 MHz reset default.
  */
 const halclkcfg_t hal_clkcfg_reset = {
   .sysclkctrl = EFR32_SYSCLKSEL_HFRCODPLL | EFR32_HPRE_DIV1 |
-                EFR32_PPRE_DIV1 | EFR32_RHPRE_DIV1 | EFR32_HFRCOPRE_DIV1
+#if EFR32_HFRCODPLL_FREQ > EFR32_PCLK_MAX_FREQ
+                EFR32_PPRE_DIV2 |
+#else
+                EFR32_PPRE_DIV1 |
+#endif
+#if EFR32_HFRCODPLL_FREQ > EFR32_RHCLK_MAX_FREQ
+                EFR32_RHPRE_DIV2
+#else
+                EFR32_RHPRE_DIV1
+#endif
 };
 
 /**
@@ -138,20 +148,50 @@ __STATIC_INLINE void efr32_set_voltage_scaling(void) {
 
   EMU->CTRL = (EMU->CTRL & ~_EMU_CTRL_EM23VSCALE_MASK) | EFR32_EM23_VSCALE;
 
-  EMU->CMD = (EMU->CMD & ~(_EMU_CMD_EM01VSCALE1_MASK | _EMU_CMD_EM01VSCALE2_MASK)) | EFR32_EM01_VSCALE;
-  { volatile uint32_t sp = 1000000UL;
-    while (((EMU->STATUS & _EMU_STATUS_VSCALEBUSY_MASK) == EMU_STATUS_VSCALEBUSY) && (--sp != 0U)); }
+  if (((EMU->STATUS & _EMU_STATUS_VSCALE_MASK) >> _EMU_STATUS_VSCALE_SHIFT) !=
+      EFR32_EM01VSCALE_SEL) {
+    /* VSCALEBUSY is not set immediately, so wait for the interrupt flag. No
+       RAM access is allowed while scaling, hence no timeout counter. */
+    EMU->IF_CLR = EMU_IF_VSCALEDONE;
+    EMU->CMD = EFR32_EM01_VSCALE;
+    while (((EMU->IF & EMU_IF_VSCALEDONE) == 0U) &&
+           ((EMU->STATUS & EMU_STATUS_VSCALEFAILED) == 0U)) {
+    }
+  }
 }
 
-__STATIC_INLINE void efr32_set_flash_wait_states(void) {
+__STATIC_INLINE void efr32_set_flash_wait_states(uint32_t mode) {
 
-  /* Program the flash read wait states for the configured HCLK
-     (EFR32_MSC_READCTRL_MODE is derived from EFR32_HCLK in hal_lld.h;
-     the reset default WS2 is always safe but never zero-wait). */
   CMU->CLKEN1_SET = CMU_CLKEN1_MSC;
-  MSC->READCTRL = (MSC->READCTRL & ~_MSC_READCTRL_MODE_MASK) |
-                  EFR32_MSC_READCTRL_MODE;
+  MSC->READCTRL = (MSC->READCTRL & ~_MSC_READCTRL_MODE_MASK) | mode;
 }
+
+/**
+ * @brief   Waits until an HFRCO accepts a new calibration value.
+ */
+__STATIC_INLINE void efr32_wait_hfrco(HFRCO_TypeDef *hfrco) {
+  volatile uint32_t spin = 1000000UL;
+
+  while (((hfrco->STATUS & (HFRCO_STATUS_SYNCBUSY | HFRCO_STATUS_FREQBSY)) != 0U) &&
+         (--spin != 0U)) {
+  }
+}
+
+#if EFR32_HFRCODPLL_ENABLED
+/**
+ * @brief   Switches HFRCODPLL to the band EFR32_HFRCODPLL_FREQ.
+ * @note    SYSCLK may already run from this oscillator: voltage, flash wait
+ *          states and prescalers must be safe for the new frequency.
+ */
+__STATIC_INLINE void efr32_set_hfrcodpll_band(void) {
+
+  CMU->CLKEN0_SET = CMU_CLKEN0_HFRCO0;
+  efr32_wait_hfrco(HFRCO0);
+  HFRCO0->CAL = (DEVINFO->HFRCODPLLCAL[EFR32_HFRCODPLL_CAL_INDEX].HFRCODPLLCAL &
+                 ~_HFRCO_CAL_CLKDIV_MASK) | EFR32_HFRCODPLL_CLKDIV;
+  efr32_wait_hfrco(HFRCO0);
+}
+#endif
 
 __STATIC_INLINE void efr32_enable_clock_sources(void) {
 
@@ -225,15 +265,16 @@ __STATIC_INLINE void efr32_enable_clock_sources(void) {
   CMU->CLKEN0_CLR = CMU_CLKEN0_ULFRCO;
 #endif
 
-#if EFR32_HFRCO_ENABLED
-  CMU->CLKEN0_SET = CMU_CLKEN0_HFRCO0;
-  while ((HFRCO0->STATUS & _HFRCO_STATUS_RDY_MASK) != HFRCO_STATUS_RDY);
+#if EFR32_HFRCODPLL_ENABLED
+  efr32_set_hfrcodpll_band();
 #else
   CMU->CLKEN0_CLR = CMU_CLKEN0_HFRCO0;
 #endif
 
 #if EFR32_HFRCOEM23_ENABLED
   CMU->CLKEN0_SET = CMU_CLKEN0_HFRCOEM23;
+  efr32_wait_hfrco(HFRCOEM23);
+  HFRCOEM23->CAL = (HFRCOEM23->CAL & ~_HFRCO_CAL_CLKDIV_MASK) | EFR32_HFRCOPRE;
   HFRCOEM23->CTRL_SET = HFRCO_CTRL_FORCEEN;
   while ((HFRCOEM23->STATUS & _HFRCO_STATUS_RDY_MASK) != HFRCO_STATUS_RDY);
 #else
@@ -431,6 +472,15 @@ CC_WEAK void efr32_get_lfxo_calibration_values(uint32_t *gain, uint32_t *captune
  */
 void efr32_clock_init(void) {
 
+  /* The oscillator frequency changes below and a bootloader may have left a
+     different setup: start with settings that are safe for all frequencies. */
+  efr32_set_flash_wait_states(MSC_READCTRL_MODE_WS2);
+  CMU->SYSCLKCTRL_SET = CMU_SYSCLKCTRL_PCLKPRESC_DIV2 | CMU_SYSCLKCTRL_RHCLKPRESC_DIV2;
+#if EFR32_EM01VSCALE_SEL == EFR32_EM01_VSCALESEL_1V1
+  /* Raise the voltage before the frequency. */
+  efr32_set_voltage_scaling();
+#endif
+
   efr32_enable_clock_sources();
   efr32_enable_em01grpaclk();
   efr32_enable_em01grpcclk();
@@ -440,10 +490,11 @@ void efr32_clock_init(void) {
   efr32_enable_eusartclk();
   efr32_enable_vdacclk();
 
-  /* After all clocks were set, set also the voltage scaling and the
-     flash wait states matching the configured HCLK. */
+#if EFR32_EM01VSCALE_SEL != EFR32_EM01_VSCALESEL_1V1
+  /* Lower the voltage after the frequency. */
   efr32_set_voltage_scaling();
-  efr32_set_flash_wait_states();
+#endif
+  efr32_set_flash_wait_states(EFR32_MSC_READCTRL_MODE);
 }
 
 /**
@@ -544,28 +595,14 @@ halfreq_t hal_lld_get_clock_point(halclkpt_t clkpt) {
  */
 static uint32_t efr32_hclkpresc_div(uint32_t sysclkctrl) {
 
-  switch ((sysclkctrl >> _CMU_SYSCLKCTRL_HCLKPRESC_SHIFT) &
-          _CMU_SYSCLKCTRL_HCLKPRESC_MASK) {
+  switch ((sysclkctrl & _CMU_SYSCLKCTRL_HCLKPRESC_MASK) >>
+          _CMU_SYSCLKCTRL_HCLKPRESC_SHIFT) {
   case _CMU_SYSCLKCTRL_HCLKPRESC_DIV1:  return 1U;
   case _CMU_SYSCLKCTRL_HCLKPRESC_DIV2:  return 2U;
   case _CMU_SYSCLKCTRL_HCLKPRESC_DIV4:  return 4U;
   case _CMU_SYSCLKCTRL_HCLKPRESC_DIV8:  return 8U;
   case _CMU_SYSCLKCTRL_HCLKPRESC_DIV16: return 16U;
   default:                              return 0U;
-  }
-}
-
-/**
- * @brief   Decodes the HFRCO prescaler field of CMU_SYSCLKCTRL.
- * @return  The divider, or 0 if the field encoding is invalid.
- */
-static uint32_t efr32_hfrcopresc_div(uint32_t sysclkctrl) {
-
-  switch ((sysclkctrl >> 24U) & 0x1FU) {
-  case 0U: return 1U;
-  case 1U: return 2U;
-  case 2U: return 4U;
-  default: return 0U;
   }
 }
 
@@ -584,8 +621,8 @@ static uint32_t efr32_hfrcopresc_div(uint32_t sysclkctrl) {
  * @notapi
  */
 bool hal_lld_clock_switch_mode(const halclkcfg_t *ccp) {
-  uint32_t newctrl, hpre_div, hfrcopre_div;
-  halfreq_t sysclk, hclk;
+  uint32_t newctrl, hpre_div, wsmode;
+  halfreq_t sysclk, hclk, pclk, rhclk;
 
   if (ccp == NULL) {
     return true;
@@ -618,31 +655,42 @@ bool hal_lld_clock_switch_mode(const halclkcfg_t *ccp) {
   if (hpre_div == 0U) {
     return true;
   }
-  hclk = sysclk / hpre_div;
+  hclk  = sysclk / hpre_div;
+  pclk  = hclk / (((newctrl >> _CMU_SYSCLKCTRL_PCLKPRESC_SHIFT) & 1U) + 1U);
+  rhclk = sysclk / (((newctrl >> _CMU_SYSCLKCTRL_RHCLKPRESC_SHIFT) & 1U) + 1U);
 
   /* The voltage scaling is fixed at compile time: refuse configurations
      that would exceed the limits of the configured scaling level. */
-  if (hclk > VSCALE_1V1_MAX_FREQ) {
+  if (sysclk > VSCALE_1V1_MAX_FREQ) {
     return true;
   }
-  if ((hclk > VSCALE_1V0_MAX_FREQ) && (EFR32_EM01_VSCALE != EFR32_EM01_VSCALE_1V1)) {
+  if ((sysclk > VSCALE_1V0_MAX_FREQ) && (EFR32_EM01_VSCALE != EFR32_EM01_VSCALE_1V1)) {
+    return true;
+  }
+  if ((pclk > EFR32_PCLK_MAX_FREQ) || (rhclk > EFR32_RHCLK_MAX_FREQ)) {
     return true;
   }
 
-  hfrcopre_div = efr32_hfrcopresc_div(newctrl);
-  if (hfrcopre_div == 0U) {
-    return true;
+  if (sysclk == EFR32_SYSCLK) {
+    wsmode = EFR32_MSC_READCTRL_MODE;
+  }
+  else if (sysclk <= EFR32_FLASH_WS0_MAX_FREQ) {
+    wsmode = MSC_READCTRL_MODE_WS0;
+  }
+  else {
+    wsmode = MSC_READCTRL_MODE_WS1;
   }
 
-  /* Apply the new settings. */
+  /* Apply the new settings, with safe wait states during the change. */
+  efr32_set_flash_wait_states(MSC_READCTRL_MODE_WS2);
   CMU->SYSCLKCTRL = (CMU->SYSCLKCTRL & ~_CMU_SYSCLKCTRL_MASK) | newctrl;
+  efr32_set_flash_wait_states(wsmode);
 
   /* Update the run-time clock points table. */
   efr32_clk_point_freq[EFR32_CLK_SYSCLK]     = sysclk;
   efr32_clk_point_freq[EFR32_CLK_HCLK]       = hclk;
-  efr32_clk_point_freq[EFR32_CLK_PCLK]       = hclk / (((newctrl >> _CMU_SYSCLKCTRL_PCLKPRESC_SHIFT) & 1U) + 1U);
-  efr32_clk_point_freq[EFR32_CLK_RHCLK]      = hclk / (((newctrl >> _CMU_SYSCLKCTRL_RHCLKPRESC_SHIFT) & 1U) + 1U);
-  efr32_clk_point_freq[EFR32_CLK_HFRCOEM23]  = EFR32_HFRCODPLL_FREQ / hfrcopre_div;
+  efr32_clk_point_freq[EFR32_CLK_PCLK]       = pclk;
+  efr32_clk_point_freq[EFR32_CLK_RHCLK]      = rhclk;
 
   return false;
 }

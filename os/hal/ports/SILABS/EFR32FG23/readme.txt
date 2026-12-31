@@ -23,22 +23,24 @@ checks only work if every project carries the required defines.
 Current contract (hal_lld.h), all enforced at compile time:
   - EFR32_EM01VSCALE_SEL / EFR32_EM23VSCALE_SEL: voltage scale for EM0/EM1
     and EM2/EM3 (EFR32_EM01/23_VSCALESEL_0V9/1V0/1V1 = 0.9/1.0/1.1 V).
-    EM01 must be >= EM23. HCLK <= 80 MHz always; HCLK > 40 MHz requires
-    EM01 = 1V1; if HFRCOEM23 is the EM2/EM3 HF clock and
+    EM01 must be >= EM23. SYSCLK or HFRCODPLL > 40 MHz requires EM01 = 1V1; if HFRCOEM23 is the EM2/EM3 HF clock and
     EFR32_HFRCOEM23CLK > 40 MHz, EM23 must be 1V1.
   - EFR32_SYSCLKSEL + EFR32_HPRE/EFR32_PPRE/EFR32_RHPRE + EFR32_HFRCOPRE:
     SYSCLK source and prescalers. EFR32_HCLK = SYSCLK / HPRE.
-  - EFR32_HFRCODPLL_FREQ: optional override of the 19 MHz default PLL
-    frequency (guarded by #ifndef in hal_lld.h). It only changes the
-    calculation, the oscillator is NOT reprogrammed yet, see ../TODO.md.
+    PCLK <= 50 MHz and RHCLK <= 40 MHz, i.e. EFR32_PPRE_DIV2 is needed above
+    50 MHz and EFR32_RHPRE_DIV2 above 40 MHz. EFR32_HFRCOPRE divides
+    HFRCOEM23, a separate oscillator that always runs in its 19 MHz band.
+  - EFR32_HFRCODPLL_FREQ: required, usually 19 MHz. efr32_clock_init() loads
+    the factory calibration of this band into HFRCO0. Allowed: 1, 2, 4, 7, 13,
+    16, 19, 26, 32, 38, 48, 56, 64 and 80 MHz.
   - Define SL_TRUSTZONE_SECURE in the Makefile (UDEFS); it is also the
     default in cmparams.h. Do not define
     SL_TRUSTZONE_NONSECURE together with DMA: the LDMA cannot access secure
     peripherals through their non-secure addresses.
   - Flash wait states are NOT set manually: EFR32_MSC_READCTRL_MODE is
-    derived from EFR32_HCLK (WS0 <= 40 MHz, WS1 <= 80 MHz, WS2 safe) and
-    programmed into MSC->READCTRL by efr32_set_flash_wait_states() at boot.
-    #error if WS0 is selected above 40 MHz. Override only via
+    derived from EFR32_SYSCLK (WS0 <= 40 MHz at EM01 = 1V1, <= 20 MHz at 1V0,
+    else WS1) and programmed into MSC->READCTRL at boot and by
+    halClockSwitchMode(). #error if WS0 is selected above these limits. Override only via
     EFR32_MSC_READCTRL_MODE if you really know better.
   - EFR32_HFRCOEM23_ENABLED: whether HFRCOEM23 may keep HCLK alive in
     EM2/EM3.
