@@ -76,6 +76,15 @@
 #include "board.h"
 #endif
 
+/* The device header selects the peripheral addresses by these macros and uses
+   the non-secure aliases if none is defined. The port runs in the secure state
+   and all peripherals are secure after reset: the CPU can still use the
+   non-secure aliases then, but the LDMA cannot (it reads zeros and the
+   peripheral FIFO is not emptied). Secure addresses are therefore the default. */
+#if !defined(SL_TRUSTZONE_SECURE) && !defined(SL_TRUSTZONE_NONSECURE)
+#define SL_TRUSTZONE_SECURE
+#endif
+
 /* Including the device CMSIS header. Note, we are not using the definitions
    from this header because we need this file to be usable also from
    assembler source files. We verify that the info matches instead.*/

@@ -29,8 +29,12 @@ Current contract (hal_lld.h), all enforced at compile time:
   - EFR32_SYSCLKSEL + EFR32_HPRE/EFR32_PPRE/EFR32_RHPRE + EFR32_HFRCOPRE:
     SYSCLK source and prescalers. EFR32_HCLK = SYSCLK / HPRE.
   - EFR32_HFRCODPLL_FREQ: optional override of the 19 MHz default PLL
-    frequency (guarded by #ifndef in hal_lld.h — set it in mcuconf.h to
-    change the clock).
+    frequency (guarded by #ifndef in hal_lld.h). It only changes the
+    calculation, the oscillator is NOT reprogrammed yet, see ../TODO.md.
+  - Define SL_TRUSTZONE_SECURE in the Makefile (UDEFS); it is also the
+    default in cmparams.h. Do not define
+    SL_TRUSTZONE_NONSECURE together with DMA: the LDMA cannot access secure
+    peripherals through their non-secure addresses.
   - Flash wait states are NOT set manually: EFR32_MSC_READCTRL_MODE is
     derived from EFR32_HCLK (WS0 <= 40 MHz, WS1 <= 80 MHz, WS2 safe) and
     programmed into MSC->READCTRL by efr32_set_flash_wait_states() at boot.

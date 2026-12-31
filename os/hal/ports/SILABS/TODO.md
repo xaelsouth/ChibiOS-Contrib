@@ -1,24 +1,27 @@
 # SILABS port TODO
 
-Known HAL defects that still need a fix.
+Known HAL defects.
 
 ## EFR32FG23
 
-- [ ] SIO: DMA reception hangs (`EFR32_SIO_USE_DMA TRUE`, EUSARTv1).
-  - Seen on 2026-12-31 on a BRD2600A REV A03, SIOD1 at 115200 baud, HCLK
-    19 MHz, small reads with `chnReadTimeout()` alternating with writes.
-    Transmitting alone works; the hang appears after data has been received.
-  - State in the debugger: the read index of the RX ring is one ahead of the
-    write index (`dma_rx.rd` = 87, `dma_rx.wr` = 86, `active` = true). The ring
-    therefore looks almost full: reads return old buffer contents without end,
-    and the EUSART RX interrupt is set pending again after every read
-    (`usart_enable_rx_irq()`). The next received byte stays in RXDATA.
-  - Root cause not found yet. Start with the write index in
-    `efr32_stream_rx_dma.h`: it is derived from the LDMA `DST` register, also
-    around `efr32_stream_rx_stop()` and `efr32_stream_rx_start()`.
-  - The SERIAL driver uses the same `efr32_stream_rx_dma.h` and may be
-    affected as well (not tested).
-  - Workaround: `#define EFR32_SIO_USE_DMA FALSE`. With it more than 100 TLS
-    sessions ran without errors.
-  - Reproduce: application/EFR32-MBEDTLS-TEST with DMA enabled in
-    `cfg/mcuconf.h`, then run `tools/tls_test.py`.
+- [ ] `EFR32_HFRCODPLL_FREQ` does not change the oscillator. The HAL uses the
+  value for all clock calculations, prescaler checks and flash wait states, but
+  never writes `HFRCO0->CAL`. The chip keeps running at 19 MHz while baud rates
+  and timers are calculated for the configured frequency.
+  - Fix: load the factory calibration of the band from
+    `DEVINFO->HFRCODPLLCAL[]` in `efr32_clock_init()`, after voltage scaling
+    and wait states are set. Check PCLK <= 50 MHz as well.
+  - Working example (19, 38 and 80 MHz): `set_cpu_clock()` in
+    application/EFR32-MBEDTLS-TEST/src/main.c.
+- [x] SIO reception with DMA hung (fixed 2026-12-31). Projects that defined
+  neither `SL_TRUSTZONE_SECURE` nor `SL_TRUSTZONE_NONSECURE` used the
+  non-secure peripheral addresses. The CPU can use them, the LDMA cannot: it
+  read zeros, the receive FIFO was never emptied, and the endless DMA requests
+  filled the ring buffer again and again. All DMA users were affected in such
+  projects, not only SIO. Secure addresses are now the default
+  (`cmparams.h`), and the Makefiles define `-DSL_TRUSTZONE_SECURE`. Verified on a BRD2600A at 19 and 80 MHz with 200 TLS
+  sessions; not related to sleep modes.
+- [ ] Projects with `SL_TRUSTZONE_NONSECURE` still cannot use DMA as long as
+  the peripherals are secure; `efr32_dma.c` prints a warning. No project here
+  does this any more. A real split into secure and non-secure world has to
+  assign peripherals and LDMA to the same world in the SMU.

@@ -31,6 +31,10 @@
 
 #include "hal.h"
 
+#if defined(SL_TRUSTZONE_NONSECURE) && defined(EFR32_DMA_REQUIRED)
+#warning "SL_TRUSTZONE_NONSECURE: LDMA cannot access secure peripherals"
+#endif
+
 /* The following macro is only defined if some driver requiring DMA services
    has been enabled.*/
 #if defined(EFR32_DMA_REQUIRED) || defined(__DOXYGEN__)

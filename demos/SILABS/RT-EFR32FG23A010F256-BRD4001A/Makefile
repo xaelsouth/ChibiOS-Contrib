@@ -154,11 +154,12 @@ CPPWARN = -Wall -Wextra -Wundef
 #
 
 # List all user C define here, like -D_DEBUG=1
-# SL_TRUSTZONE_NONSECURE and SYSTEM_NO_STATIC_MEMORY are only for emlib.
+# SL_TRUSTZONE_SECURE: the LDMA needs the secure peripheral addresses.
+# SYSTEM_NO_STATIC_MEMORY is only for emlib.
 UDEFS = -DEFR32FG23A010F256GM48=1 \
         -DCORTEX_ENABLE_WFI_IDLE \
         -DESCAPE_HATCH_ENABLE=TRUE \
-        -DSL_TRUSTZONE_NONSECURE \
+        -DSL_TRUSTZONE_SECURE \
         -DSYSTEM_NO_STATIC_MEMORY
 
 # Define ASM defines here
