@@ -156,7 +156,7 @@ CPPWARN = -Wall -Wextra -Wundef
 #
 
 # List all user C define here, like -D_DEBUG=1
-UDEFS =
+UDEFS = -DMBEDTLS_CONFIG_FILE=\"cfg/mbedtls/mbedtls_config.h\"
 
 # Define ASM defines here
 UADEFS =

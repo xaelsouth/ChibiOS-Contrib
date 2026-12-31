@@ -1,7 +1,7 @@
 # WIZNET files.
 
 WIZNETSRC = \
-	    $(CHIBIOS)/os/various/syscalls.c \
+	    $(CHIBIOS)/os/various/newlib_bindings/syscalls.c \
 	    $(CHIBIOS_CONTRIB)/os/various/wiznet-iolibrary-driver_bindings/wiznet_chibios.c \
 	    $(CHIBIOS_CONTRIB)/ext/wiznet-iolibrary-driver/Ethernet/W5100/w5100.c \
 	    $(CHIBIOS_CONTRIB)/ext/wiznet-iolibrary-driver/Ethernet/W5100S/w5100s.c \
