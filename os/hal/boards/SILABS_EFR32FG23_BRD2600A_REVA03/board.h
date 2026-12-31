@@ -43,6 +43,11 @@
 #define EFR32_HFXO_FREQ                 39000000UL
 #endif
 
+/* HFXO crystal tuning, value for this board in the Gecko SDK. */
+#if !defined(EFR32_HFXO_CTUNE)
+#define EFR32_HFXO_CTUNE                107U
+#endif
+
 #if defined(CLKIN0_FREQ)
 #define EFR32_CLKIN0_FREQ               CLKIN0_FREQ
 #endif

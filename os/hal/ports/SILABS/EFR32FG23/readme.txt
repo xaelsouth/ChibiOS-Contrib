@@ -33,6 +33,8 @@ Current contract (hal_lld.h), all enforced at compile time:
   - EFR32_HFRCODPLL_FREQ: required, usually 19 MHz. efr32_clock_init() loads
     the factory calibration of this band into HFRCO0. Allowed: 1, 2, 4, 7, 13,
     16, 19, 26, 32, 38, 48, 56, 64 and 80 MHz.
+  - EFR32_HFXO_CTUNE: optional, in board.h. Crystal tuning (0..255) of the
+    board, used if neither DEVINFO nor the user data page has a value.
   - Define SL_TRUSTZONE_SECURE in the Makefile (UDEFS); it is also the
     default in cmparams.h. Do not define
     SL_TRUSTZONE_NONSECURE together with DMA: the LDMA cannot access secure

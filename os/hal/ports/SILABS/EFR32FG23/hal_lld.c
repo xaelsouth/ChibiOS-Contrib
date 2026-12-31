@@ -178,6 +178,38 @@ __STATIC_INLINE void efr32_wait_hfrco(HFRCO_TypeDef *hfrco) {
 }
 
 #if EFR32_HFRCODPLL_ENABLED
+#if EFR32_HFXO_ENABLED
+/* Load capacitance on XO is higher than on XI by this value, compensates an
+   imbalance in the chip. Same value as in emlib. */
+#define EFR32_HFXO_CTUNE_XO_DELTA        40U
+
+/* Position of the manufacturing token with the tuning value. */
+#define EFR32_MFG_CTUNE                  (*(const volatile uint16_t *)(USERDATA_BASE + 0x100UL))
+
+/**
+ * @brief   Returns the crystal tuning value of the HFXO.
+ * @details First valid value of: module calibration in DEVINFO, manufacturing
+ *          token in the user data page, value of the board. Without any of them
+ *          the reset value of the chip remains.
+ */
+static uint32_t efr32_get_hfxo_ctune(void) {
+
+  if ((DEVINFO->MODULEINFO & _DEVINFO_MODULEINFO_HFXOCALVAL_MASK) ==
+      DEVINFO_MODULEINFO_HFXOCALVAL_VALID) {
+    return (DEVINFO->MODXOCAL & _DEVINFO_MODXOCAL_HFXOCTUNEXIANA_MASK) >>
+           _DEVINFO_MODXOCAL_HFXOCTUNEXIANA_SHIFT;
+  }
+  if (EFR32_MFG_CTUNE != 0xFFFFU) {
+    return EFR32_MFG_CTUNE & 0xFFU;
+  }
+#if defined(EFR32_HFXO_CTUNE)
+  return EFR32_HFXO_CTUNE;
+#else
+  return _HFXO_XTALCTRL_CTUNEXIANA_DEFAULT;
+#endif
+}
+#endif /* EFR32_HFXO_ENABLED */
+
 /**
  * @brief   Switches HFRCODPLL to the band EFR32_HFRCODPLL_FREQ.
  * @note    SYSCLK may already run from this oscillator: voltage, flash wait
@@ -236,17 +268,28 @@ __STATIC_INLINE void efr32_enable_clock_sources(void) {
 
 #if EFR32_HFXO_ENABLED
   CMU->CLKEN0_SET = CMU_CLKEN0_HFXO0;
-  /* Load factory crystal tuning from DEVINFO so the HFXO starts. */
-  {
-    uint32_t modxocal = DEVINFO->MODXOCAL;
-    HFXO0->XTALCTRL = ((modxocal & _DEVINFO_MODXOCAL_HFXOCTUNEXIANA_MASK) << 8) |
-                      ((modxocal & _DEVINFO_MODXOCAL_HFXOCTUNEXOANA_MASK) << 8);
+  if ((HFXO0->STATUS & HFXO_STATUS_ENS) == 0U) {
+    const uint32_t xi = efr32_get_hfxo_ctune();
+    uint32_t xo = xi + EFR32_HFXO_CTUNE_XO_DELTA;
+
+    if (xo > 0xFFU) {
+      xo = 0xFFU;
+    }
+    /* The other fields keep their values: without core bias and fixed
+       capacitance the oscillator is not reliable. */
+    HFXO0->XTALCTRL = (HFXO0->XTALCTRL & ~(_HFXO_XTALCTRL_CTUNEXIANA_MASK |
+                                           _HFXO_XTALCTRL_CTUNEXOANA_MASK)) |
+                      (xi << _HFXO_XTALCTRL_CTUNEXIANA_SHIFT) |
+                      (xo << _HFXO_XTALCTRL_CTUNEXOANA_SHIFT);
   }
-  HFXO0->CTRL |= HFXO_CTRL_FORCEEN;
+  HFXO0->CTRL_SET = HFXO_CTRL_FORCEEN;
   {
+    /* The core bias is still being optimized after RDY. The clock must not be
+       used before, otherwise the CPU executes wrong instructions. */
+    const uint32_t ready = HFXO_STATUS_RDY | HFXO_STATUS_COREBIASOPTRDY |
+                           HFXO_STATUS_ENS;
     volatile uint32_t spin = 4000000UL;
-    while (((HFXO0->STATUS & _HFXO_STATUS_RDY_MASK) != HFXO_STATUS_RDY) &&
-           (--spin != 0U)) {
+    while (((HFXO0->STATUS & ready) != ready) && (--spin != 0U)) {
     }
   }
 #else

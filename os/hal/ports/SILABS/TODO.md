@@ -4,6 +4,17 @@ Known HAL defects.
 
 ## EFR32FG23
 
+- [x] CPU crashed at random shortly after the start with SYSCLK from the HFXO
+  (fixed 2027-01-01). `XTALCTRL` was overwritten completely, which cleared the
+  core bias and the fixed capacitance, and the clock was used before the core
+  bias optimization was finished. Without calibration data in the chip the
+  crystal tuning was set to 255, about 39 ppm off the value of the BRD2600A.
+  Now only the tuning is changed (`EFR32_HFXO_CTUNE` in `board.h` if the chip
+  has no value) and `COREBIASOPTRDY` is awaited. On a BRD2600A at 39 MHz 6 of
+  12 starts failed before, 0 of 26 after the fix. An additional flash wait
+  state did not help (3 of 12 failed).
+- [ ] `EFR32_HFXO_CTUNE` is missing in the `board.h` of the BRD4001A, the reset
+  value of the chip is used there.
 - [x] `EFR32_HFRCODPLL_FREQ` did not change the oscillator (fixed 2027-01-01).
   The chip stayed at 19 MHz while baud rates, timers and wait states were
   calculated for the configured frequency. `efr32_clock_init()` now loads the
