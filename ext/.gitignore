@@ -1,6 +1,9 @@
 SEGGER
 wiznet-iolibrary-driver
 mbedtls-mbedtls-3.5.0
+mbedtls-3.6.8
 avs_commons-5.4.1
 Anjay-3.5.0
 svd
+avs_commons-5.4.7
+Anjay-3.9.0

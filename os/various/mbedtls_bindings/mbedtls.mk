@@ -1,4 +1,4 @@
-MBEDTLS = $(CHIBIOS_CONTRIB)/ext/mbedtls-mbedtls-3.5.0
+MBEDTLS = $(CHIBIOS_CONTRIB)/ext/mbedtls-3.6.8
 
 MBEDBINDSRC = \
         $(CHIBIOS_CONTRIB)/os/various/mbedtls_bindings/mbedtls_rng.c \
@@ -14,6 +14,7 @@ MBEDBINDSRC = \
         $(MBEDTLS)/library/bignum_core.c \
         $(MBEDTLS)/library/bignum_mod.c \
         $(MBEDTLS)/library/bignum_mod_raw.c \
+        $(MBEDTLS)/library/block_cipher.c \
         $(MBEDTLS)/library/camellia.c \
         $(MBEDTLS)/library/ccm.c \
         $(MBEDTLS)/library/chacha20.c \
@@ -47,6 +48,7 @@ MBEDBINDSRC = \
         $(MBEDTLS)/library/padlock.c \
         $(MBEDTLS)/library/pem.c \
         $(MBEDTLS)/library/pk.c \
+        $(MBEDTLS)/library/pk_ecc.c \
         $(MBEDTLS)/library/pk_wrap.c \
         $(MBEDTLS)/library/pkcs12.c \
         $(MBEDTLS)/library/pkcs5.c \
@@ -66,6 +68,7 @@ MBEDBINDSRC = \
         $(MBEDTLS)/library/psa_crypto_hash.c \
         $(MBEDTLS)/library/psa_crypto_mac.c \
         $(MBEDTLS)/library/psa_crypto_pake.c \
+        $(MBEDTLS)/library/psa_crypto_random.c \
         $(MBEDTLS)/library/psa_crypto_rsa.c \
         $(MBEDTLS)/library/psa_crypto_se.c \
         $(MBEDTLS)/library/psa_crypto_slot_management.c \

@@ -93,7 +93,7 @@ USE_LWIP := yes
 LWSRC_EXTRAS = $(TFTPFILES) $(SNTPFILES)
 include $(CHIBIOS)/os/various/lwip_bindings/lwip.mk
 # mbedTLS SHA-256 for the RAM filesystem hash command.
-MBEDTLS = $(CHIBIOS_CONTRIB)/ext/mbedtls-mbedtls-3.5.0
+MBEDTLS = $(CHIBIOS_CONTRIB)/ext/mbedtls-3.6.8
 ALLCSRC += $(MBEDTLS)/library/sha256.c $(MBEDTLS)/library/platform_util.c
 ALLINC += $(MBEDTLS)/include
 

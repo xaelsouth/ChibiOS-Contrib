@@ -1,7 +1,7 @@
 # ANJAY files.
 
-AVS_COMMONS = $(CHIBIOS_CONTRIB)/ext/avs_commons-5.4.1
-ANJAY = $(CHIBIOS_CONTRIB)/ext/Anjay-3.5.0
+AVS_COMMONS = $(CHIBIOS_CONTRIB)/ext/avs_commons-5.4.7
+ANJAY = $(CHIBIOS_CONTRIB)/ext/Anjay-3.9.0
 ANJAY_COAP = $(ANJAY)/deps/avs_coap
 ANJAY_BINDINGS=$(CHIBIOS_CONTRIB)/os/various/anjay_bindings
 
