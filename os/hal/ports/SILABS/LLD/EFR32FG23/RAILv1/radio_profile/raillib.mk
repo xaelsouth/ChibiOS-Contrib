@@ -18,7 +18,10 @@ RADIOPROFSRC += \
        $(RADIO_PROFILE)/autogen/sl_rail_util_callbacks.c
 
 # RAIL plugin sources from Gecko SDK
+# The program has to call sl_rail_util_pa_init() before RAIL_ConfigChannels().
+# Otherwise the radio always transmits with the lowest power.
 RADIOPROFSRC += $(GECKO_SDK)/platform/radio/rail_lib/plugin/pa-conversions/pa_conversions_efr32.c
+RADIOPROFSRC += $(GECKO_SDK)/platform/radio/rail_lib/plugin/pa-conversions/pa_curves_efr32.c
 RADIOPROFSRC += $(GECKO_SDK)/platform/radio/rail_lib/plugin/rail_util_protocol/sl_rail_util_protocol.c
 
 RADIOPROFINC = \

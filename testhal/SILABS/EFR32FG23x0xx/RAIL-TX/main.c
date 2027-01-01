@@ -22,6 +22,7 @@
 #include "rail.h"
 #include "sli_rail_util_callbacks.h"
 #include "sl_rail_util_init.h"
+#include "pa_conversions_efr32.h"
 #include "sl_rail_util_protocol.h"
 
 extern const RAIL_ChannelConfig_t *channelConfigs[];
@@ -107,6 +108,8 @@ static bool radio_init(void) {
   if (status != RAIL_STATUS_NO_ERROR) {
     return false;
   }
+  /* Without it the radio always transmits with the lowest power. */
+  sl_rail_util_pa_init();
   PRINTF("RAIL_ConfigChannels...\r\n");
   tx_channel = RAIL_ConfigChannels(rail_handle, channelConfigs[1],
                                    &sli_rail_util_on_channel_config_change);
