@@ -178,38 +178,6 @@ __STATIC_INLINE void efr32_wait_hfrco(HFRCO_TypeDef *hfrco) {
 }
 
 #if EFR32_HFRCODPLL_ENABLED
-#if EFR32_HFXO_ENABLED
-/* Load capacitance on XO is higher than on XI by this value, compensates an
-   imbalance in the chip. Same value as in emlib. */
-#define EFR32_HFXO_CTUNE_XO_DELTA        40U
-
-/* Position of the manufacturing token with the tuning value. */
-#define EFR32_MFG_CTUNE                  (*(const volatile uint16_t *)(USERDATA_BASE + 0x100UL))
-
-/**
- * @brief   Returns the crystal tuning value of the HFXO.
- * @details First valid value of: module calibration in DEVINFO, manufacturing
- *          token in the user data page, value of the board. Without any of them
- *          the reset value of the chip remains.
- */
-static uint32_t efr32_get_hfxo_ctune(void) {
-
-  if ((DEVINFO->MODULEINFO & _DEVINFO_MODULEINFO_HFXOCALVAL_MASK) ==
-      DEVINFO_MODULEINFO_HFXOCALVAL_VALID) {
-    return (DEVINFO->MODXOCAL & _DEVINFO_MODXOCAL_HFXOCTUNEXIANA_MASK) >>
-           _DEVINFO_MODXOCAL_HFXOCTUNEXIANA_SHIFT;
-  }
-  if (EFR32_MFG_CTUNE != 0xFFFFU) {
-    return EFR32_MFG_CTUNE & 0xFFU;
-  }
-#if defined(EFR32_HFXO_CTUNE)
-  return EFR32_HFXO_CTUNE;
-#else
-  return _HFXO_XTALCTRL_CTUNEXIANA_DEFAULT;
-#endif
-}
-#endif /* EFR32_HFXO_ENABLED */
-
 /**
  * @brief   Switches HFRCODPLL to the band EFR32_HFRCODPLL_FREQ.
  * @note    SYSCLK may already run from this oscillator: voltage, flash wait
@@ -269,18 +237,16 @@ __STATIC_INLINE void efr32_enable_clock_sources(void) {
 #if EFR32_HFXO_ENABLED
   CMU->CLKEN0_SET = CMU_CLKEN0_HFXO0;
   if ((HFXO0->STATUS & HFXO_STATUS_ENS) == 0U) {
-    const uint32_t xi = efr32_get_hfxo_ctune();
-    uint32_t xo = xi + EFR32_HFXO_CTUNE_XO_DELTA;
+    uint32_t xi, xo;
 
-    if (xo > 0xFFU) {
-      xo = 0xFFU;
-    }
+    efr32_get_hfxo_calibration_values(&xi, &xo);
+
     /* The other fields keep their values: without core bias and fixed
        capacitance the oscillator is not reliable. */
     HFXO0->XTALCTRL = (HFXO0->XTALCTRL & ~(_HFXO_XTALCTRL_CTUNEXIANA_MASK |
                                            _HFXO_XTALCTRL_CTUNEXOANA_MASK)) |
-                      (xi << _HFXO_XTALCTRL_CTUNEXIANA_SHIFT) |
-                      (xo << _HFXO_XTALCTRL_CTUNEXOANA_SHIFT);
+                      ((xi << _HFXO_XTALCTRL_CTUNEXIANA_SHIFT) & _HFXO_XTALCTRL_CTUNEXIANA_MASK) |
+                      ((xo << _HFXO_XTALCTRL_CTUNEXOANA_SHIFT) & _HFXO_XTALCTRL_CTUNEXOANA_MASK);
   }
   HFXO0->CTRL_SET = HFXO_CTRL_FORCEEN;
   {
@@ -490,7 +456,7 @@ void efr32_chip_init(void) {
   /* Disable any watchdog left running by the bootloader or a previous
      application — the WDOG lives in the always-on domain and its enable
      survives system resets, causing spurious resets otherwise. */
-#if defined(WDOG0)
+#if defined(WDOG0) && !EFR32_NO_INIT
   CMU->CLKEN0_SET = CMU_CLKEN0_WDOG0;
   WDOG0->LOCK = 0x0000ABE8UL;   /* unlock (bootloader may have locked it) */
   WDOG0->EN_CLR = 1U;
@@ -506,6 +472,51 @@ CC_WEAK void efr32_get_lfxo_calibration_values(uint32_t *gain, uint32_t *captune
   *captune = LFXO_RTC_CAPTUNE_DEFAULT_VALUE;
 }
 
+#if EFR32_HFXO_ENABLED || defined(__DOXYGEN__)
+/* Load capacitance on XO is higher than on XI by this value, compensates an
+   imbalance in the chip. Same value as in emlib. */
+#define EFR32_HFXO_CTUNE_XO_DELTA        40U
+
+/* Position of the manufacturing token with the tuning value. */
+#define EFR32_MFG_CTUNE                  (*(const volatile uint16_t *)(USERDATA_BASE + 0x100UL))
+
+/**
+ * @brief   Returns the crystal tuning of the HFXO, can be overridden.
+ * @details First valid value of: module calibration in DEVINFO, manufacturing
+ *          token in the user data page, @p EFR32_HFXO_CTUNE of the board.
+ *          Without any of them the reset value of the chip is used.
+ *
+ * @param[out] ctune_xi load capacitance on XI, 0..255
+ * @param[out] ctune_xo load capacitance on XO, 0..255
+ */
+CC_WEAK void efr32_get_hfxo_calibration_values(uint32_t *ctune_xi, uint32_t *ctune_xo) {
+  uint32_t ctune;
+
+  osalDbgAssert(ctune_xi != NULL, "ctune_xi must be not NULL");
+  osalDbgAssert(ctune_xo != NULL, "ctune_xo must be not NULL");
+
+  if ((DEVINFO->MODULEINFO & _DEVINFO_MODULEINFO_HFXOCALVAL_MASK) ==
+      DEVINFO_MODULEINFO_HFXOCALVAL_VALID) {
+    ctune = (DEVINFO->MODXOCAL & _DEVINFO_MODXOCAL_HFXOCTUNEXIANA_MASK) >>
+            _DEVINFO_MODXOCAL_HFXOCTUNEXIANA_SHIFT;
+  }
+  else if (EFR32_MFG_CTUNE != 0xFFFFU) {
+    ctune = EFR32_MFG_CTUNE & 0xFFU;
+  }
+  else {
+#if defined(EFR32_HFXO_CTUNE)
+    ctune = EFR32_HFXO_CTUNE;
+#else
+    ctune = _HFXO_XTALCTRL_CTUNEXIANA_DEFAULT;
+#endif
+  }
+
+  *ctune_xi = ctune;
+  ctune += EFR32_HFXO_CTUNE_XO_DELTA;
+  *ctune_xo = (ctune > 0xFFU) ? 0xFFU : ctune;
+}
+#endif /* EFR32_HFXO_ENABLED */
+
 /**
  * @brief   EFR32FG23 clocks initialization.
  * @note    All the involved constants come from the file @p board.h.
@@ -515,6 +526,7 @@ CC_WEAK void efr32_get_lfxo_calibration_values(uint32_t *gain, uint32_t *captune
  */
 void efr32_clock_init(void) {
 
+#if !EFR32_NO_INIT
   /* The oscillator frequency changes below and a bootloader may have left a
      different setup: start with settings that are safe for all frequencies. */
   efr32_set_flash_wait_states(MSC_READCTRL_MODE_WS2);
@@ -538,6 +550,7 @@ void efr32_clock_init(void) {
   efr32_set_voltage_scaling();
 #endif
   efr32_set_flash_wait_states(EFR32_MSC_READCTRL_MODE);
+#endif /* !EFR32_NO_INIT */
 }
 
 /**

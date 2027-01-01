@@ -10,6 +10,7 @@ files under:
     ChibiOS-Contrib/demos/SILABS/*/cfg/mcuconf.h
     ChibiOS-Contrib/testhal/SILABS/*/*/mcuconf.h
     application/*/cfg/mcuconf.h        (projects using this port)
+    application/*/{secure,nonsecure}/cfg/mcuconf.h, application/*/common/clockconf.h
 
 and verify by building every one of those projects (see "How to check"
 below). A new check that fires in only one project is a sign the others
@@ -35,6 +36,10 @@ Current contract (hal_lld.h), all enforced at compile time:
     16, 19, 26, 32, 38, 48, 56, 64 and 80 MHz.
   - EFR32_HFXO_CTUNE: optional, in board.h. Crystal tuning (0..255) of the
     board, used if neither DEVINFO nor the user data page has a value.
+    Override efr32_get_hfxo_calibration_values() (CC_WEAK, like the one for the
+    LFXO) to supply a value measured for each device.
+  - EFR32_NO_INIT: optional, default FALSE. TRUE skips the chip and clock
+    initialization, for a program started by another one (non-secure world).
   - Define SL_TRUSTZONE_SECURE in the Makefile (UDEFS); it is also the
     default in cmparams.h. Do not define
     SL_TRUSTZONE_NONSECURE together with DMA: the LDMA cannot access secure
@@ -65,8 +70,8 @@ bumped to VER_9_1, Makefile uses contrib hal.mk + streams.mk;
 RT-EFR32FG14P-SLWSTK6061B — startup mk gecko SDK paths, halconf VER_9_1,
 chconf hook, FG14P port de-emlib'ed (raw CMU registers, escape hatch).)
 
-Note: application/ trees are not git repositories; keep their cfg/mcuconf.h
-in sync manually when the port contract changes.
+Note: application/ is a git repository of its own; commit changes of its
+mcuconf.h files there when the port contract changes.
 
 Rules for port/LLD code (SILABS):
   - NO emlib in os/hal/ports/SILABS (EFR32FG14P, EFR32FG23, LLD/*): raw

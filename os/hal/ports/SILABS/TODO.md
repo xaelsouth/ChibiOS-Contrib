@@ -13,6 +13,9 @@ Known HAL defects.
   has no value) and `COREBIASOPTRDY` is awaited. On a BRD2600A at 39 MHz 6 of
   12 starts failed before, 0 of 26 after the fix. An additional flash wait
   state did not help (3 of 12 failed).
+- [x] `EM01GRPACLK` and `EM01GRPCCLK` from the HFRCODPLL were calculated as HCLK
+  (fixed 2027-01-01). Baud rates and timers were wrong if the CPU uses another
+  clock, e.g. HFXO with 39 MHz and HFRCODPLL with 19 MHz.
 - [ ] `EFR32_HFXO_CTUNE` is missing in the `board.h` of the BRD4001A, the reset
   value of the chip is used there.
 - [x] `EFR32_HFRCODPLL_FREQ` did not change the oscillator (fixed 2027-01-01).

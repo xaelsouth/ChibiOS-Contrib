@@ -42,6 +42,16 @@
 /* Driver pre-compile time settings.                                         */
 /*===========================================================================*/
 
+/**
+ * @brief   Skips the chip and clock initialization.
+ * @details Set to TRUE in a program that is started by another one with the
+ *          same clock settings, e.g. in the non-secure world. The settings in
+ *          mcuconf.h must still describe the clocks that are really in use.
+ */
+#if !defined(EFR32_NO_INIT) || defined(__DOXYGEN__)
+#define EFR32_NO_INIT                    FALSE
+#endif
+
 /*===========================================================================*/
 /* Derived constants and error checks.                                       */
 /*===========================================================================*/
@@ -406,7 +416,7 @@
 
 
 #if EFR32_EM01GRPACLKSEL == EFR32_EM01GRPACLKSEL_HFRCODPLL
-#define EFR32_EM01GRPACLK               EFR32_HCLK
+#define EFR32_EM01GRPACLK               EFR32_HFRCODPLL_FREQ
 #elif EFR32_EM01GRPACLKSEL == EFR32_EM01GRPACLKSEL_HFXO
 #define EFR32_EM01GRPACLK               EFR32_HFXOCLK
 #elif EFR32_EM01GRPACLKSEL == EFR32_EM01GRPACLKSEL_FSRCO
@@ -421,7 +431,7 @@
 
 
 #if EFR32_EM01GRPCCLKSEL == EFR32_EM01GRPCCLKSEL_HFRCODPLL
-#define EFR32_EM01GRPCCLK               EFR32_HCLK
+#define EFR32_EM01GRPCCLK               EFR32_HFRCODPLL_FREQ
 #elif EFR32_EM01GRPCCLKSEL == EFR32_EM01GRPCCLKSEL_HFXO
 #define EFR32_EM01GRPCCLK               EFR32_HFXOCLK
 #elif EFR32_EM01GRPCCLKSEL == EFR32_EM01GRPCCLKSEL_FSRCO
@@ -800,6 +810,7 @@ extern "C" {
    * @param captune LFXO cap tuning value
    */
   void efr32_get_lfxo_calibration_values(uint32_t *gain, uint32_t *captune);
+  void efr32_get_hfxo_calibration_values(uint32_t *ctune_xi, uint32_t *ctune_xo);
   void efr32_escape_hatch(void);
   void hal_lld_init(void);
   /* Always available: hal.h calls it unconditionally from
