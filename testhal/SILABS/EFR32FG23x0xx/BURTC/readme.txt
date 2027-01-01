@@ -7,7 +7,10 @@ Tests:
   1. BURAM retention + BURTC CNT continuity across a warm reset — the test
      stores a magic word + CNT in the top two BURAM words and resets itself
      once (NVIC_SystemReset); on the second boot it verifies both survived.
+     The reset comes while two seconds are still unserved, the calendar has to
+     show the right time afterwards and go on.
   2. CNT counting rate over 1 s vs. EFR32_BURTCCLK (32768 +/- 5%).
+     Also with interrupts blocked for two seconds.
   3. 32-bit overflow: CNT is set to (mask - 200), OF must fire and the
      BURAM-resident ovf_counter (high word of the 64-bit tick) must
      increment. This corrupts the calendar CNT, so it runs last.

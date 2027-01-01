@@ -85,8 +85,8 @@ interrupt paths have not been performance-benchmarked.
 LESENSE coil excitation, thresholds and metal detection remain uncalibrated.
 PULSECAP passed its injected-pulse and DMA checks, but restarting PCNT took
 many seconds with the system locked on one run; it is not a latency test.
-RTC calendar progression and a forced BURTC overflow were checked, but
-calendar continuity through a warm reset has not been verified.
+RTC calendar progression, a forced BURTC overflow and the calendar through
+warm resets with missed seconds were checked.
 The ADC LLD does not implement the ChibiOS scan/streaming conversion contract.
 The DAC DMA conversion-group implementation does not satisfy the ChibiOS
 circular conversion and callback contract. LESENSE's use of ACMP and VDAC

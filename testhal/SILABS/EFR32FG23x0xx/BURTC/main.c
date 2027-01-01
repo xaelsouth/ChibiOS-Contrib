@@ -17,7 +17,9 @@
 /*
  * BURTC peripheral test (beyond the RTC calendar test):
  *  1. BURAM retention + BURTC CNT continuity across a warm reset
- *     (the test resets itself once via NVIC_SystemReset).
+ *     (the test resets itself once via NVIC_SystemReset). The reset comes
+ *     while two seconds are still unserved: the calendar must catch up and
+ *     go on.
  *  2. CNT counting rate vs. EFR32_BURTCCLK (LFXO 32768 Hz).
  *  3. 32-bit overflow: CNT set near the top, OF interrupt must fire and
  *     the BURAM-resident ovf_counter (high word of the 64-bit tick) must
@@ -43,6 +45,45 @@
 #define BURTC_TEST_WORD0   (*(volatile uint32_t *)(BURAM1_ADDRESS + 0x78U))
 #define BURTC_TEST_WORD1   (*(volatile uint32_t *)(BURAM1_ADDRESS + 0x7CU))
 
+/* Sets the calendar. The counter starts at 0, so from now on the calendar
+   seconds have to be CNT / 32768. */
+static void calendar_restart(void) {
+  const RTCDateTime ts = { .year = 46, .month = 11, .day = 22,
+                           .dayofweek = 0, .millisecond = 0, .dstflag = 0 };
+  rtcSetTime(&RTCD1, &ts);
+}
+
+/* Blocks the interrupts from just before a full second for 2.1 s. */
+static void miss_seconds(void) {
+
+  while ((BURTC->CNT % EFR32_BURTCCLK) < (EFR32_BURTCCLK * 9U / 10U)) { }
+  chSysLock();
+  const uint32_t start = BURTC->CNT;
+  while ((BURTC->CNT - start) < (EFR32_BURTCCLK * 21U / 10U)) { }
+}
+
+static bool calendar_check(const char *name) {
+  RTCDateTime ts;
+
+  chSysLock();
+  const uint32_t seconds = RTCD1.buram_state->comp_cnt;
+  const uint32_t cnt = BURTC->CNT;
+  rtcGetTime(&RTCD1, &ts);
+  chSysUnlock();
+  chThdSleepMilliseconds(2000);
+  const uint32_t later = RTCD1.buram_state->comp_cnt;
+  const int32_t error = ts.millisecond -
+                        (int32_t)((uint64_t)cnt * 1000U / EFR32_BURTCCLK);
+  const bool pass = (seconds == cnt / EFR32_BURTCCLK) && (error >= 0) &&
+                    (error <= 1) && (later >= seconds + 2U) &&
+                    (later <= seconds + 3U);
+  PRINTF("calendar %s: %lu s, counter %lu ms, error %ld ms, +%lu in 2 s: %s\r\n",
+         name, (unsigned long)seconds,
+         (unsigned long)((uint64_t)cnt * 1000U / EFR32_BURTCCLK), (long)error,
+         (unsigned long)(later - seconds), pass ? "PASS" : "FAIL");
+  return pass;
+}
+
 int main(void) {
   halInit();
   chSysInit();
@@ -54,6 +95,11 @@ int main(void) {
          (unsigned long)BURTC->CNT);
 
   bool ok = true;
+
+  /* Before anything else, the other tests change the calendar. */
+  if (BURTC_TEST_WORD0 == BURTC_TEST_MAGIC) {
+    ok = calendar_check("after a reset with missed seconds");
+  }
 
 #if EFR32_EM4GRPACLKSEL == EFR32_EM4GRPACLKSEL_LFXO && EFR32_LFXO_ENABLED && \
     defined(EFR32_ST_OWNS_SYSRTC_SEQ)
@@ -137,6 +183,8 @@ int main(void) {
     BURTC_TEST_WORD0 = BURTC_TEST_MAGIC;
     PRINTF("warm reset: arming BURAM magic, resetting...\r\n");
     chThdSleepMilliseconds(100);   /* let RTT drain before the reset */
+    calendar_restart();
+    miss_seconds();
     SCB->AIRCR = (0x5FAUL << SCB_AIRCR_VECTKEYSTAT_Pos) | SCB_AIRCR_SYSRESETREQ_Msk;
     for (;;) { }   /* wait for the reset */
   }
@@ -148,9 +196,7 @@ int main(void) {
    *    aligned — the OF sub-test below deliberately breaks it.
    */
   {
-    RTCDateTime ts = { .year = 46, .month = 11, .day = 22, .dayofweek = 0,
-                       .millisecond = 0, .dstflag = 0 };
-    rtcSetTime(&RTCD1, &ts);
+    calendar_restart();
     uint32_t c0 = RTCD1.buram_state->comp_cnt;
     chThdSleepMilliseconds(2000);
     uint32_t c1 = RTCD1.buram_state->comp_cnt;
@@ -160,6 +206,13 @@ int main(void) {
            (unsigned long)c0, (unsigned long)c1, pass ? "PASS" : "FAIL");
     ok = ok && pass;
   }
+
+  /* 2b. Interrupts blocked for more than a second. */
+  calendar_restart();
+  miss_seconds();
+  chSysUnlock();
+  chThdSleepMilliseconds(1);
+  ok = calendar_check("after blocked interrupts") && ok;
 
   /*
    * 3. Rate + 32-bit overflow in one shot, measured against the SYSRTC

@@ -66,6 +66,9 @@ static void rtc_lld_sysrtc_cb(efr32_sysrtc_evt_t evt, uint32_t value, void *arg)
    wraps; 32768 = 2^15 does, 1000 (ULFRCO) does not — use LFXO/LFRCO. */
 #define EFR32_RTC_COMP_PERIOD       EFR32_RTCCLK
 
+/* COMP periods until CNT wraps (2^17 at 32768 Hz). */
+#define EFR32_RTC_PERIODS_PER_WRAP  ((uint32_t)((1ULL << 32) / EFR32_RTC_COMP_PERIOD))
+
 /*===========================================================================*/
 /* Driver exported variables.                                                */
 /*===========================================================================*/
@@ -238,6 +241,37 @@ __STATIC_INLINE void _rtc_lld_to_timespec(uint32_t tv_sec, uint32_t tv_msec, RTC
 }
 
 /**
+ * @brief   Seconds that have elapsed but are not in comp_cnt yet.
+ * @details CNT and comp_cnt both start at 0 when the time is set, so the
+ *          seconds of CNT equal comp_cnt modulo the wrap of CNT. A CNT that
+ *          seems to be behind comp_cnt is a stale read and counts as 0.
+ *          Therefore up to half a wrap (18 h) can be missed.
+ */
+__STATIC_INLINE uint32_t _rtc_lld_missed(uint32_t comp_cnt) {
+  const uint32_t missed = (BURTC->CNT / EFR32_RTC_COMP_PERIOD - comp_cnt) %
+                          EFR32_RTC_PERIODS_PER_WRAP;
+
+  return (missed < EFR32_RTC_PERIODS_PER_WRAP / 2U) ? missed : 0U;
+}
+
+/**
+ * @brief   Add missed seconds and arm COMP for the next one.
+ * @details COMP only matches if CNT is equal to it. Armed with a second that
+ *          has already passed, it would not fire before CNT has wrapped
+ *          (36 h), so check again after COMP has been written.
+ */
+static void _rtc_lld_arm_next_second(volatile efr32_rtc_buram_state_t *state) {
+
+  do {
+    state->comp_cnt += _rtc_lld_missed(state->comp_cnt);
+    BURTC->IF_CLR = BURTC_IF_COMP;
+    while ((BURTC->SYNCBUSY & BURTC_SYNCBUSY_COMP) != 0U);
+    BURTC->COMP = (state->comp_cnt + 1U) * EFR32_RTC_COMP_PERIOD;
+    while ((BURTC->SYNCBUSY & BURTC_SYNCBUSY_COMP) != 0U);
+  } while (_rtc_lld_missed(state->comp_cnt) != 0U);
+}
+
+/**
  * @brief   Store the calendar anchor for a new time.
  * @details BURTC is the backup-domain timekeeper only (the systick is
  *          SYSRTC0/SYSTICKv2), so setting the calendar may freely restart
@@ -264,6 +298,9 @@ __STATIC_INLINE void _rtc_lld_store_time(RTCDriver *rtcp, uint32_t tv_sec,
   /* Re-anchor the COMP calendar tick (CNT was just cleared, comp_cnt = 0). */
   BURTC->COMP = EFR32_RTC_COMP_PERIOD;
   while ((BURTC->SYNCBUSY & BURTC_SYNCBUSY_COMP) != 0U);
+
+  /* A second of the previous time must not count for the new one. */
+  BURTC->IF_CLR = BURTC_IF_OF | BURTC_IF_COMP;
 
   if (rtcp->callback != NULL) {
     rtcp->callback(rtcp, RTC_EVENT_TIME_SET);
@@ -316,12 +353,11 @@ void rtc_lld_serve_interrupt(void) {
   if ((isr & _BURTC_IF_COMP_MASK) == BURTC_IF_COMP) {
     #if EFR32_RTC_USE_RTC1 == TRUE
     /* Calendar tick: one COMP period (EFR32_RTC_COMP_PERIOD = 1 s at 32768 Hz)
-       elapsed. Re-arm COMP from the BURAM software counter only — CNT reads
-       lag the real counter on this part, so the calendar never reads CNT.
-       With period = 2^15 the next compare stays aligned across OF wraps. */
+       elapsed. The interrupt itself counts, as CNT reads can lag the real
+       counter on this part. CNT only shows whether more seconds have passed,
+       e.g. because interrupts were disabled for a longer time. */
     RTCD1.buram_state->comp_cnt += 1U;
-    while ((BURTC->SYNCBUSY & BURTC_SYNCBUSY_COMP) != 0U) { }
-    BURTC->COMP = (RTCD1.buram_state->comp_cnt + 1U) * EFR32_RTC_COMP_PERIOD;
+    _rtc_lld_arm_next_second(RTCD1.buram_state);
     #endif
   }
 }
@@ -416,10 +452,12 @@ void rtc_lld_init(void) {
 
     /* BURTC was already running (warm reset): the backup-domain state in
        BURAM survives, but it may be garbage after a power-on of the backup
-       domain — validate it with the magic word and re-anchor if invalid.
-       CNT itself keeps counting, only the calendar anchor is reset. */
+       domain — validate it with the magic word and restart if invalid. */
     #if EFR32_RTC_USE_RTC1 == TRUE
     if (RTCD1.buram_state->magic != EFR32_RTC_BURAM_MAGIC) {
+      BURTC->CNT_CLR = _BURTC_CNT_CNT_MASK;
+      while ((BURTC->SYNCBUSY & _BURTC_SYNCBUSY_MASK) != 0U);
+      BURTC->IF_CLR = _BURTC_IF_MASK;
       RTCD1.buram_state->ovf_counter = 0U;
       RTCD1.buram_state->comp_cnt = 0U;
       RTCD1.buram_state->tv_sec = 0U;
@@ -427,14 +465,17 @@ void rtc_lld_init(void) {
       RTCD1.buram_state->dstflag = 0U;
       RTCD1.buram_state->magic = EFR32_RTC_BURAM_MAGIC;
     }
+
+    /* CNT has kept counting during the restart: add the seconds that had no
+       interrupt. A pending OF stays and is served as usual. */
+    _rtc_lld_arm_next_second(RTCD1.buram_state);
     #endif
 
-    /* Clear interrupt flags and make sure both calendar interrupts are
-       enabled (backup-domain IEN survives warm resets, but be explicit). */
-    BURTC->IF_CLR = _BURTC_IF_MASK;
+    /* Make sure both calendar interrupts are enabled (backup-domain IEN
+       survives warm resets, but be explicit). */
     BURTC->IEN_SET = BURTC_IEN_OF | BURTC_IEN_COMP;
 
-    /* If BURTC was enabled before, the interrupts ae still enabled
+    /* If BURTC was enabled before, the interrupts are still enabled
        but inactive because BURTC is not started yet. */
   }
 
@@ -528,34 +569,28 @@ void rtc_lld_set_time(RTCDriver *rtcp, const RTCDateTime *timespec) {
 void rtc_lld_get_time(RTCDriver* rtcp, RTCDateTime* timespec) {
 
   syssts_t sts;
-  uint32_t comp_cnt, comp_cnt2;
+  uint32_t comp_cnt;
   uint32_t tv_sec, tv_msec, dstflag;
 
   /* Entering a reentrant critical zone.*/
   sts = osalSysGetStatusAndLockX();
 
-  /* Seconds come from the cumulative COMP count in BURAM —
-     never from CNT, whose reads lag the real counter when the LF domain
-     sits idle. Sub-second ms (if EFR32_RTC_HAS_SUBSECONDS) comes from one
-     CNT read — safe here because the 1 Hz COMP tick keeps the LF sync path
-     warm (verified on target: reads then track the real 32768 Hz rate).
-     Re-read if a COMP fired mid-read so seconds and ms stay consistent. */
+  /* Seconds come from the cumulative COMP count in BURAM. Sub-second ms (if
+     EFR32_RTC_HAS_SUBSECONDS) come from CNT — safe here because the 1 Hz COMP
+     tick keeps the LF sync path warm (verified on target: reads then track
+     the real 32768 Hz rate). If a second has elapsed while its interrupt is
+     still pending, it is added. Read again if the second changes meanwhile. */
+  comp_cnt = rtcp->buram_state->comp_cnt;
+  tv_msec  = rtcp->buram_state->tv_msec;
+#if EFR32_RTC_HAS_SUBSECONDS
+  uint32_t missed, cnt;
   do {
-    comp_cnt    = rtcp->buram_state->comp_cnt;
-#if EFR32_RTC_HAS_SUBSECONDS
-    uint32_t cnt = BURTC->CNT;
+    missed = _rtc_lld_missed(comp_cnt);
+    cnt    = BURTC->CNT;
+  } while (_rtc_lld_missed(comp_cnt) != missed);
+  comp_cnt += missed;
+  tv_msec  += (cnt % EFR32_RTCCLK) * 1000U / EFR32_RTCCLK;
 #endif
-    comp_cnt2   = rtcp->buram_state->comp_cnt;
-#if EFR32_RTC_HAS_SUBSECONDS
-    if (comp_cnt2 == comp_cnt) {
-      tv_msec = rtcp->buram_state->tv_msec + (cnt % EFR32_RTCCLK) * 1000U / EFR32_RTCCLK;
-    } else {
-      tv_msec = rtcp->buram_state->tv_msec;
-    }
-#else
-    tv_msec = rtcp->buram_state->tv_msec;
-#endif
-  } while (comp_cnt2 != comp_cnt);
 
   tv_sec  = rtcp->buram_state->tv_sec;
   dstflag = rtcp->buram_state->dstflag;
