@@ -43,11 +43,6 @@
 #define EFR32_HFXO_FREQ                 39000000UL
 #endif
 
-/* HFXO crystal tuning, value for this board in the Gecko SDK. */
-#if !defined(EFR32_HFXO_CTUNE)
-#define EFR32_HFXO_CTUNE                107U
-#endif
-
 #if defined(CLKIN0_FREQ)
 #define EFR32_CLKIN0_FREQ               CLKIN0_FREQ
 #endif
@@ -70,6 +65,17 @@
 
 #if !defined(EFR32_FSRCO_FREQ)
 #define EFR32_FSRCO_FREQ                20000000UL
+#endif
+
+/* HFXO crystal tuning, value for this board in the Gecko SDK. */
+#if !defined(EFR32_HFXO_CTUNE)
+#define EFR32_HFXO_CTUNE                107U
+#endif
+
+/* DC-DC converter of the chip: TRUE uses it, FALSE blocks it (bypass). It
+   needs an inductor and a capacitor on the board. Fitted on this one. */
+#if !defined(EFR32_DCDC_ENABLED)
+#define EFR32_DCDC_ENABLED              TRUE
 #endif
 
 /*

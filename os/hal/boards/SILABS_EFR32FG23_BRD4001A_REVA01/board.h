@@ -41,6 +41,12 @@
 #define EFR32_CLKIN0_FREQ               0UL
 #endif
 
+/* DC-DC converter of the chip: TRUE uses it, FALSE blocks it (bypass). It
+   needs an inductor and a capacitor on the board. Not checked here. */
+#if !defined(EFR32_DCDC_ENABLED)
+#define EFR32_DCDC_ENABLED              FALSE
+#endif
+
 #define ESCAPE_HATCH_PORT               GPIO_PORTC
 #define ESCAPE_HATCH_PIN                3
 
