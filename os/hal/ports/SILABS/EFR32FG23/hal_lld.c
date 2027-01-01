@@ -199,25 +199,34 @@ __STATIC_INLINE void efr32_enable_clock_sources(void) {
   /* Enable clock. */
   CMU->CLKEN0_SET = CMU_CLKEN0_LFXO;
 
-  /* Disable LFXO. Note: the LFXO lives in the backup domain and may survive
-     a system reset still enabled and demanded by e.g. SYSRTC — bound the
-     wait so we never hang forever. */
-  LFXO->CTRL_SET = LFXO_CTRL_DISONDEMAND;
-  LFXO->CTRL_CLR = LFXO_CTRL_FORCEEN;
-  {
-    volatile uint32_t spin = 1000000UL;
-    while (((LFXO->STATUS & _LFXO_STATUS_ENS_MASK) == LFXO_STATUS_ENS) &&
-           (--spin != 0U)) {
-    }
+  if ((LFXO->STATUS & (LFXO_STATUS_RDY | LFXO_STATUS_ENS)) ==
+      (LFXO_STATUS_RDY | LFXO_STATUS_ENS)) {
+    /* It went on during a reset, or the other TrustZone world has started it.
+       Without a stop BURTC loses no time: a start takes about a second. */
+    LFXO->CTRL_SET = LFXO_CTRL_FORCEEN | LFXO_CTRL_DISONDEMAND;
+    efr32_calibrate_lfxo();
   }
+  else {
+    /* Disable LFXO. Note: the LFXO lives in the backup domain and may survive
+       a system reset still enabled and demanded by e.g. SYSRTC — bound the
+       wait so we never hang forever. */
+    LFXO->CTRL_SET = LFXO_CTRL_DISONDEMAND;
+    LFXO->CTRL_CLR = LFXO_CTRL_FORCEEN;
+    {
+      volatile uint32_t spin = 1000000UL;
+      while (((LFXO->STATUS & _LFXO_STATUS_ENS_MASK) == LFXO_STATUS_ENS) &&
+             (--spin != 0U)) {
+      }
+    }
 
-  uint32_t gain_cal_value, captune_cal_value;
-  efr32_get_lfxo_calibration_values(&gain_cal_value, &captune_cal_value);
+    uint32_t gain_cal_value, captune_cal_value;
+    efr32_get_lfxo_calibration_values(&gain_cal_value, &captune_cal_value);
 
-  /* Configure LFXO as specified. */
-  LFXO->CAL = (LFXO->CAL & ~(_LFXO_CAL_GAIN_MASK | _LFXO_CAL_CAPTUNE_MASK)) |
-              ((gain_cal_value << _LFXO_CAL_GAIN_SHIFT) & _LFXO_CAL_GAIN_MASK) |
-              ((captune_cal_value << _LFXO_CAL_CAPTUNE_SHIFT) & _LFXO_CAL_CAPTUNE_MASK);
+    /* Configure LFXO as specified. */
+    LFXO->CAL = (LFXO->CAL & ~(_LFXO_CAL_GAIN_MASK | _LFXO_CAL_CAPTUNE_MASK)) |
+                ((gain_cal_value << _LFXO_CAL_GAIN_SHIFT) & _LFXO_CAL_GAIN_MASK) |
+                ((captune_cal_value << _LFXO_CAL_CAPTUNE_SHIFT) & _LFXO_CAL_CAPTUNE_MASK);
+  }
 
   LFXO->CTRL_SET = LFXO_CTRL_FORCEEN;
 

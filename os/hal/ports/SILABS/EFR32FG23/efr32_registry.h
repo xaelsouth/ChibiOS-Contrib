@@ -74,8 +74,11 @@
 #define EFR32_RTC_HAS_SUBSECONDS            TRUE
 /* One alarm. Hardware-wise it lives on SYSRTC CMP1 (BURTC's single COMP
    is owned by the calendar tick) — see BURTCv1. Requires
-   EFR32_SYSRTC_USE_SYSRTC=TRUE. */
+   EFR32_SYSRTC_USE_SYSRTC=TRUE. 0 in mcuconf.h: no alarm, SYSRTC is not
+   touched, e.g. because it belongs to the other TrustZone world. */
+#if !defined(EFR32_RTC_NUM_ALARMS)
 #define EFR32_RTC_NUM_ALARMS                1
+#endif
 
 /*
  * LETIM driver system settings.
