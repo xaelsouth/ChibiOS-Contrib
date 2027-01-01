@@ -101,6 +101,13 @@ void CMU_ClockEnable(CMU_Clock_TypeDef clock, bool enable) {
   (void)enable;
 }
 
+/* RAIL only asks for the clock of its timer synchronisation during sleep, which
+   uses the 32 kHz clock. */
+uint32_t CMU_ClockFreqGet(CMU_Clock_TypeDef clock) {
+  (void)clock;
+  return EFR32_LFXO_FREQ;
+}
+
 /* Clock getters — declared CC_WEAK so they can be overridden. */
 CC_WEAK uint32_t SystemHFXOClockGet(void) {
   return EFR32_HFXO_FREQ;

@@ -54,7 +54,7 @@ void cli_clock_points_print(BaseSequentialStream *ssp) {
 /* Consumer registry.                                                        */
 /*===========================================================================*/
 
-static uint8_t efr32_clk_consumers[CLK_ARRAY_SIZE];
+static volatile uint8_t efr32_clk_consumers[CLK_ARRAY_SIZE];
 
 void efr32_clock_consumer_acquire(halclkpt_t pt) {
 
@@ -98,19 +98,18 @@ bool efr32_clock_pt_blocks_em2(halclkpt_t pt) {
   }
 }
 
+/* No lock: the counters are single bytes. The idle thread calls it with interrupts
+   disabled, where osalSysUnlock() is not allowed, as an interrupt may have made a
+   thread ready that could not start yet. */
 bool efr32_em2_allowed(void) {
   unsigned i;
-  bool allowed = true;
 
-  osalSysLock();
   for (i = 0U; i < (unsigned)CLK_ARRAY_SIZE; i++) {
     if ((efr32_clk_consumers[i] > 0U) && efr32_clock_pt_blocks_em2((halclkpt_t)i)) {
-      allowed = false;
-      break;
+      return false;
     }
   }
-  osalSysUnlock();
-  return allowed;
+  return true;
 }
 
 /*===========================================================================*/
