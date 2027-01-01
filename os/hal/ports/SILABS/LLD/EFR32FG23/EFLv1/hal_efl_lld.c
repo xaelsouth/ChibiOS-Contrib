@@ -87,8 +87,18 @@ static void msc_write_disable(void) {
   MSC->WRITECTRL_CLR = MSC_WRITECTRL_WREN;
 }
 
+/* A command is pending before it makes the MSC busy. Between both, neither bit
+   may be set, therefore em_msc.c checks twice as well. */
 static bool msc_is_busy(void) {
-  return (MSC->STATUS & MSC_STATUS_BUSY) != 0U;
+  const uint32_t mask = MSC_STATUS_BUSY | MSC_STATUS_PENDING;
+
+  return ((MSC->STATUS & mask) != 0U) || ((MSC->STATUS & mask) != 0U);
+}
+
+/* The MSC ignores commands for locked pages and wrong addresses. */
+static bool msc_has_refused(void) {
+  return (MSC->STATUS & (MSC_STATUS_LOCKED | MSC_STATUS_REGLOCK |
+                         MSC_STATUS_INVADDR)) != 0U;
 }
 
 /*
@@ -108,10 +118,10 @@ static void msc_vscale_enter(void) {
   if (msc_vscale_held) {
     return;
   }
-  msc_saved_vscale = (EMU->STATUS & _EMU_STATUS_VSCALE_MASK) >> _EMU_STATUS_VSCALE_SHIFT;
-  EMU->CMD = (EMU->CMD & ~(_EMU_CMD_EM01VSCALE1_MASK | _EMU_CMD_EM01VSCALE2_MASK)) |
+  msc_saved_vscale = (EFR32_EFL_EMU->STATUS & _EMU_STATUS_VSCALE_MASK) >> _EMU_STATUS_VSCALE_SHIFT;
+  EFR32_EFL_EMU->CMD = (EFR32_EFL_EMU->CMD & ~(_EMU_CMD_EM01VSCALE1_MASK | _EMU_CMD_EM01VSCALE2_MASK)) |
              (EMU_STATUS_VSCALE_VSCALE2 >> _EMU_STATUS_VSCALE_SHIFT << _EMU_CMD_EM01VSCALE1_SHIFT);
-  while ((EMU->STATUS & _EMU_STATUS_VSCALEBUSY_MASK) == EMU_STATUS_VSCALEBUSY) {
+  while ((EFR32_EFL_EMU->STATUS & _EMU_STATUS_VSCALEBUSY_MASK) == EMU_STATUS_VSCALEBUSY) {
   }
   msc_vscale_held = true;
 }
@@ -120,9 +130,9 @@ static void msc_vscale_exit(void) {
   if (!msc_vscale_held) {
     return;
   }
-  EMU->CMD = (EMU->CMD & ~(_EMU_CMD_EM01VSCALE1_MASK | _EMU_CMD_EM01VSCALE2_MASK)) |
+  EFR32_EFL_EMU->CMD = (EFR32_EFL_EMU->CMD & ~(_EMU_CMD_EM01VSCALE1_MASK | _EMU_CMD_EM01VSCALE2_MASK)) |
              (msc_saved_vscale << _EMU_CMD_EM01VSCALE1_SHIFT);
-  while ((EMU->STATUS & _EMU_STATUS_VSCALEBUSY_MASK) == EMU_STATUS_VSCALEBUSY) {
+  while ((EFR32_EFL_EMU->STATUS & _EMU_STATUS_VSCALEBUSY_MASK) == EMU_STATUS_VSCALEBUSY) {
   }
   msc_vscale_held = false;
 }
@@ -235,7 +245,7 @@ flash_error_t efl_lld_program(void *instance, flash_offset_t offset,
     MSC->ADDRB = addr + i;
     MSC->WDATA = word;
     msc_wait_not_busy();
-    if (MSC->STATUS & MSC_STATUS_INVADDR) {
+    if (msc_has_refused()) {
       MSC->WRITECMD = MSC_WRITECMD_WRITEEND;
       msc_write_disable();
       msc_lock();
@@ -247,12 +257,13 @@ flash_error_t efl_lld_program(void *instance, flash_offset_t offset,
 
   MSC->WRITECMD = MSC_WRITECMD_WRITEEND;
   msc_wait_not_busy();
+  ok = !msc_has_refused();
   msc_write_disable();
   msc_lock();
   msc_vscale_exit();
   osalSysUnlock();
 
-  return FLASH_NO_ERROR;
+  return ok ? FLASH_NO_ERROR : FLASH_ERROR_PROGRAM;
 }
 
 flash_error_t efl_lld_start_erase_all(void *instance) {
@@ -299,6 +310,8 @@ flash_error_t efl_lld_query_erase(void *instance, uint32_t *msec) {
     if (msec != NULL) *msec = 1;  /* suggest 1ms poll interval */
     return FLASH_BUSY_ERASING;
   }
+  msc_write_disable();
+  msc_lock();
   msc_vscale_exit();  /* erase finished — restore the saved vscale level */
   return FLASH_NO_ERROR;
 }

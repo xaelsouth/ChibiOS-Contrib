@@ -63,6 +63,15 @@
 #define EFR32_EFL_USE_EFL1          FALSE
 #endif
 
+/**
+ * @brief   EMU registers for the voltage scaling.
+ * @note    A secure program has to set EMU_NS if the EMU belongs to the
+ *          non-secure world.
+ */
+#if !defined(EFR32_EFL_EMU) || defined(__DOXYGEN__)
+#define EFR32_EFL_EMU               EMU
+#endif
+
 /*===========================================================================*/
 /* Driver data structures and types.                                         */
 /*===========================================================================*/

@@ -16,7 +16,7 @@
 
 /**
  * @file    EFR32FG23/efr32_hfxo.h
- * @brief   Tuning of the HFXO and calibration against the LFXO.
+ * @brief   Tuning of the crystal oscillators, calibration of the HFXO.
  *
  * @addtogroup HAL
  * @{
@@ -39,6 +39,12 @@
 #define EFR32_HFXO_CTUNE_MAX            (255U - EFR32_HFXO_CTUNE_XO_DELTA)
 
 /**
+ * @brief   Highest tuning value of the LFXO.
+ */
+#define EFR32_LFXO_CAPTUNE_MAX          (_LFXO_CAL_CAPTUNE_MASK >>             \
+                                         _LFXO_CAL_CAPTUNE_SHIFT)
+
+/**
  * @brief   Result of a calibration.
  */
 typedef struct {
@@ -51,8 +57,10 @@ extern "C" {
 #endif
   uint32_t efr32_hfxo_get_ctune(void);
   bool efr32_hfxo_set_ctune(uint32_t ctune);
-  bool efr32_hfxo_measure(int32_t *deviation);
-  bool efr32_hfxo_calibrate(efr32_hfxo_cal_t *result);
+  bool efr32_hfxo_measure(int32_t lfxo_deviation, int32_t *deviation);
+  bool efr32_hfxo_calibrate(int32_t lfxo_deviation, efr32_hfxo_cal_t *result);
+  uint32_t efr32_lfxo_get_captune(void);
+  bool efr32_lfxo_set_captune(uint32_t captune);
 #ifdef __cplusplus
 }
 #endif

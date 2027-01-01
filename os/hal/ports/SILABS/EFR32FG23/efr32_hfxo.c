@@ -16,12 +16,12 @@
 
 /**
  * @file    EFR32FG23/efr32_hfxo.c
- * @brief   Tuning of the HFXO and calibration against the LFXO.
+ * @brief   Tuning of the crystal oscillators, calibration of the HFXO.
  *
  * @details The calibration counter of the CMU counts HFXO cycles during a
  *          number of LFXO cycles. The result is only as accurate as the LFXO:
- *          its own tuning must be right, and both crystals should be at room
- *          temperature.
+ *          its own tuning must be right or its deviation known, and both
+ *          crystals should be at room temperature.
  *
  * @note    Not for use while the radio is active. The functions wait actively
  *          and must not run in two threads at the same time.
@@ -160,12 +160,14 @@ bool efr32_hfxo_set_ctune(uint32_t ctune) {
 /**
  * @brief   Measures the HFXO against the LFXO, takes about 0.25 s.
  *
+ * @param[in] lfxo_deviation known deviation of the LFXO in ppb, positive if it
+ *                      is too fast, zero if unknown
  * @param[out] deviation deviation from EFR32_HFXO_FREQ in ppb, positive if the
  *                      HFXO is too fast
  * @return              false if an oscillator does not run or the deviation is
  *                      above 0.1 %
  */
-bool efr32_hfxo_measure(int32_t *deviation) {
+bool efr32_hfxo_measure(int32_t lfxo_deviation, int32_t *deviation) {
   const int64_t expected = (int64_t)WINDOW_CYCLES * WINDOWS * EFR32_HFXO_FREQ;
   uint64_t sum = 0U;
   uint32_t i;
@@ -199,23 +201,27 @@ bool efr32_hfxo_measure(int32_t *deviation) {
 
     ok = (error < (expected / 1000)) && (error > -(expected / 1000));
     if (ok) {
-      *deviation = (int32_t)((error * 1000000LL) / (expected / 1000LL));
+      /* A fast LFXO makes the measured time too short. */
+      *deviation = (int32_t)((error * 1000000LL) / (expected / 1000LL)) +
+                   lfxo_deviation;
     }
   }
   return ok;
 }
 
 /**
- * @brief   Finds the tuning with the smallest deviation from the LFXO.
+ * @brief   Finds the tuning of the HFXO with the smallest deviation.
  * @details Takes about 2 s. The HFXO keeps the new tuning until the next
  *          reset. To use it after a reset, store it in the field hfxo_ctune of
  *          the user data page, see efr32_userdata.h.
  *
+ * @param[in] lfxo_deviation known deviation of the LFXO in ppb, see
+ *                      efr32_hfxo_measure()
  * @param[out] result   tuning and remaining deviation
  * @return              false if the measurement failed or the nominal
  *                      frequency is out of reach, the tuning is then unchanged
  */
-bool efr32_hfxo_calibrate(efr32_hfxo_cal_t *result) {
+bool efr32_hfxo_calibrate(int32_t lfxo_deviation, efr32_hfxo_cal_t *result) {
   const uint32_t old = efr32_hfxo_get_ctune();
   uint32_t low = 0U, high = EFR32_HFXO_CTUNE_MAX + 1U;
   bool above = false, below = false, ok = true;
@@ -228,7 +234,8 @@ bool efr32_hfxo_calibrate(efr32_hfxo_cal_t *result) {
     const uint32_t ctune = (low + high) / 2U;
     int32_t deviation = 0;
 
-    ok = efr32_hfxo_set_ctune(ctune) && efr32_hfxo_measure(&deviation);
+    ok = efr32_hfxo_set_ctune(ctune) &&
+         efr32_hfxo_measure(lfxo_deviation, &deviation);
     if (ok) {
       const int32_t size = (deviation < 0) ? -deviation : deviation;
 
@@ -255,6 +262,46 @@ bool efr32_hfxo_calibrate(efr32_hfxo_cal_t *result) {
     (void)efr32_hfxo_set_ctune(old);
   }
   return ok;
+}
+
+/**
+ * @brief   Returns the current tuning of the LFXO.
+ *
+ * @return              load capacitance, 0..EFR32_LFXO_CAPTUNE_MAX
+ */
+uint32_t efr32_lfxo_get_captune(void) {
+
+  return (LFXO->CAL & _LFXO_CAL_CAPTUNE_MASK) >> _LFXO_CAL_CAPTUNE_SHIFT;
+}
+
+/**
+ * @brief   Changes the tuning of the running LFXO in single steps.
+ * @details A higher value lowers the frequency. The LFXO keeps the new tuning
+ *          until the next reset. To use it after a reset, store it in the
+ *          field lfxo_tune of the user data page, see efr32_userdata.h.
+ *
+ * @param[in] captune   load capacitance, 0..EFR32_LFXO_CAPTUNE_MAX
+ * @return              false if the value is not allowed or the oscillator
+ *                      does not accept it
+ */
+bool efr32_lfxo_set_captune(uint32_t captune) {
+  uint32_t value = efr32_lfxo_get_captune();
+  uint32_t loops = 0U;
+
+  if (captune > EFR32_LFXO_CAPTUNE_MAX) {
+    return false;
+  }
+  while (value != captune) {
+    value = step_to(value, captune);
+    LFXO->CAL = (LFXO->CAL & ~_LFXO_CAL_CAPTUNE_MASK) |
+                (value << _LFXO_CAL_CAPTUNE_SHIFT);
+    while ((LFXO->SYNCBUSY & _LFXO_SYNCBUSY_CAL_MASK) != 0U) {
+      if (++loops >= TIMEOUT_LOOPS) {
+        return false;
+      }
+    }
+  }
+  return efr32_lfxo_get_captune() == captune;
 }
 
 #endif /* EFR32_HFXO_ENABLED && EFR32_LFXO_ENABLED */
