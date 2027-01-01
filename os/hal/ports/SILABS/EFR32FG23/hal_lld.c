@@ -462,6 +462,15 @@ __STATIC_INLINE void efr32_enable_vdacclk(void) {
 
 void efr32_chip_init(void) {
 
+  /* Erratum CUR_E302: with the FPU disabled the FSRCO keeps running in EM1,
+     about 500 uA more. Programs built without FPU only enable it. */
+  SCB->CPACR |= (3UL << 20) | (3UL << 22);
+#if defined(__ARM_FEATURE_CMSE) && (__ARM_FEATURE_CMSE == 3U)
+  SCB->NSACR |= SCB_NSACR_CP10_Msk | SCB_NSACR_CP11_Msk;
+#endif
+  __DSB();
+  __ISB();
+
   /* Disable any watchdog left running by the bootloader or a previous
      application — the WDOG lives in the always-on domain and its enable
      survives system resets, causing spurious resets otherwise. */
@@ -790,15 +799,58 @@ void efr32_set_sleep_mode(bool em3) {
 }
 
 /**
+ * @brief   Clocks for EM2.
+ * @details EM2 stops the HFXO. The core must not use it again before it is
+ *          stable, so it wakes up with the FSRCO. HFRCOEM23 would go on in EM2.
+ */
+void efr32_em2_prepare(void) {
+
+#if EFR32_HFRCOEM23_ENABLED
+  HFRCOEM23->CTRL_CLR = HFRCO_CTRL_FORCEEN;
+#endif
+#if EFR32_SYSCLKSEL == EFR32_SYSCLKSEL_HFXO
+  CMU->SYSCLKCTRL = (CMU->SYSCLKCTRL & ~_CMU_SYSCLKCTRL_CLKSEL_MASK) |
+                    CMU_SYSCLKCTRL_CLKSEL_FSRCO;
+  (void)CMU->SYSCLKCTRL;
+  HFXO0->CTRL_CLR = HFXO_CTRL_FORCEEN;
+#endif
+}
+
+/**
+ * @brief   Clocks as before EM2, waits until the HFXO is stable.
+ */
+void efr32_em2_restore(void) {
+
+#if EFR32_SYSCLKSEL == EFR32_SYSCLKSEL_HFXO
+  const uint32_t ready = HFXO_STATUS_RDY | HFXO_STATUS_COREBIASOPTRDY |
+                         HFXO_STATUS_ENS;
+
+  HFXO0->CTRL_SET = HFXO_CTRL_FORCEEN;
+  while ((HFXO0->STATUS & ready) != ready) {
+  }
+  CMU->SYSCLKCTRL = (CMU->SYSCLKCTRL & ~_CMU_SYSCLKCTRL_CLKSEL_MASK) |
+                    CMU_SYSCLKCTRL_CLKSEL_HFXO;
+  (void)CMU->SYSCLKCTRL;
+#endif
+}
+
+/**
  * @brief   Enter EM2 (deep sleep). Returns after wake-up interrupt.
  * @details On EFR32 Series 2, EM2 is entered by WFI with SLEEPDEEP set;
  *          SLEEPDEEP=0 would only reach EM1. Any enabled interrupt (e.g.
  *          the LETIMER0 tick, which keeps running in EM2) wakes the CPU.
  */
 void efr32_enter_em2(void) {
+  const uint32_t primask = __get_PRIMASK();
+
+  __disable_irq();
+  efr32_em2_prepare();
   SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
+  __DSB();
   __WFI();
   SCB->SCR &= ~SCB_SCR_SLEEPDEEP_Msk;
+  efr32_em2_restore();
+  __set_PRIMASK(primask);
 }
 
 /**

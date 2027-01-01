@@ -53,12 +53,15 @@ endif
 #                               with the BURTC calendar)
 #   EFR32_USE_SYSTICKV1=yes  -> SYSTICKv1 (ARM core SysTick, 24-bit, stops in
 #                               EM2/EM3, supports PERIODIC and FREERUNNING)
-# LETIMER0 is NOT used as systick (24-bit counter needs SW extension and it is
-# better kept free for low-power one-shot timing); BURTC is NOT used as
+#   EFR32_USE_SYSTICKV3=yes  -> SYSTICKv3 (LETIMER0, 16-bit system time, runs in
+#                               EM2, for a program without access to SYSRTC)
+# BURTC is NOT used as
 # systick either (single COMP channel + shared vector with the BURTCv1 RTC
 # calendar) — BURTC is the backup-domain timekeeper.
 ifeq ($(EFR32_USE_SYSTICKV1),yes)
 include ${CHIBIOS_CONTRIB}/os/hal/ports/SILABS/LLD/SYSTICKv1/driver.mk   # core SysTick (optional)
+else ifeq ($(EFR32_USE_SYSTICKV3),yes)
+include ${CHIBIOS_CONTRIB}/os/hal/ports/SILABS/LLD/EFR32FG23/SYSTICKv3/driver.mk   # LETIMER0 (optional)
 else
 include ${CHIBIOS_CONTRIB}/os/hal/ports/SILABS/LLD/EFR32FG23/SYSTICKv2/driver.mk   # SYSRTC0-based system tick (default)
 endif

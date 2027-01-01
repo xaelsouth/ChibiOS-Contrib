@@ -794,6 +794,14 @@ extern "C" {
   void efr32_enter_em2(void);
 
   /**
+   * @brief   Clocks for EM2: call with interrupts locked before and after WFI.
+   * @details For programs that do not use @p efr32_enter_em2(), such as a
+   *          non-secure one: SLEEPDEEP belongs to the secure world.
+   */
+  void efr32_em2_prepare(void);
+  void efr32_em2_restore(void);
+
+  /**
    * @brief   Enter EM3 (deep sleep with RAM retention, LF osc only).
    * @details WFI enters EM3 when EM3 is enabled. Most LF peripherals
    *          can remain active.
