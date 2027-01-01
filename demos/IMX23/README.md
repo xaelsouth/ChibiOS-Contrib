@@ -32,8 +32,8 @@ the report is not retained across reset. Cache-on operation is experimental.
 
 ## Layout
 
-- `ChibiOS/os/common/startup/ARM/devices/IMX23/` — armparams, `__early_init`, mem map
-- `ChibiOS/os/common/startup/ARM/compilers/GCC/{mk/startup_imx23.mk,ld/IMX23.ld}` —
+- `ChibiOS-Contrib/os/common/startup/ARM/devices/IMX23/` — armparams, `__early_init`, mem map
+- `ChibiOS-Contrib/os/common/startup/ARM/compilers/GCC/{mk/startup_imx23.mk,ld/IMX23.ld}` —
   the linker script is cpp-preprocessed with the board's `board.h`
 - `ChibiOS-Contrib/os/hal/ports/IMX23/IMX23xx/` — platform:
   - `imx23.h` all register maps, `icoll.*` interrupt controller (+ `icoll_tramp.S`)

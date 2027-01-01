@@ -39,7 +39,7 @@ CHIBIOS_CONTRIB := $(CHIBIOS)/../ChibiOS-Contrib
 include $(CHIBIOS)/os/license/license.mk
 
 # Startup files (i.MX23 device: armparams.h, __early_init, ld script).
-include $(CHIBIOS)/os/common/startup/ARM/compilers/GCC/mk/startup_imx23.mk
+include $(CHIBIOS_CONTRIB)/os/common/startup/ARM/compilers/GCC/mk/startup_imx23.mk
 
 # HAL-OSAL files (the Contrib hal.mk includes the main one).
 include $(CHIBIOS_CONTRIB)/os/hal/hal.mk
@@ -312,7 +312,7 @@ endif
 # the default goal.
 ##############################################################################
 
-IMX23_DEV_DIR = $(CHIBIOS)/os/common/startup/ARM/devices/IMX23
+IMX23_DEV_DIR = $(CHIBIOS_CONTRIB)/os/common/startup/ARM/devices/IMX23
 
 $(LDSCRIPT): $(STARTUPLD)/IMX23.ld $(BOARDINC)/board.h
 	@echo "Preprocessing linker script for board $(BOARD)"
