@@ -624,6 +624,10 @@ void hal_lld_init(void) {
 
   /* NVIC initialization.*/
   nvicInit();
+
+#if EFR32_RAIL_USE_RAIL
+  rail_lld_init();
+#endif
 }
 
 /**

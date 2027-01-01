@@ -194,6 +194,28 @@ void EMU_DCDCSetPFMXTimeoutMaxCtrl(uint32_t value) {
 }
 
 /*===========================================================================*/
+/* Initialization.                                                           */
+/*===========================================================================*/
+
+/**
+ * @brief   Sets the priority of the radio interrupts, RAIL enables them later.
+ *
+ * @notapi
+ */
+void rail_lld_init(void) {
+  static const uint8_t irqs[] = {
+    EMUDG_IRQn, AGC_IRQn, BUFC_IRQn, FRC_PRI_IRQn, FRC_IRQn, MODEM_IRQn,
+    PROTIMER_IRQn, RAC_RSM_IRQn, RAC_SEQ_IRQn, HOSTMAILBOX_IRQn, SYNTH_IRQn,
+    RFECA0_IRQn, RFECA1_IRQn
+  };
+  unsigned i;
+
+  for (i = 0U; i < sizeof(irqs); i++) {
+    NVIC_SetPriority((IRQn_Type)irqs[i], EFR32_RAIL_IRQ_PRIORITY);
+  }
+}
+
+/*===========================================================================*/
 /* Radio IRQ handler wrappers.                                               */
 /*===========================================================================*/
 

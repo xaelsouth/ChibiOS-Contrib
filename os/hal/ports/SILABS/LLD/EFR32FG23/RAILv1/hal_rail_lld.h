@@ -39,6 +39,32 @@
 #define EFR32_RAIL_USE_RAIL     FALSE
 #endif
 
+/**
+ * @brief   Priority of all radio interrupts.
+ * @details Their handlers use the kernel, so the kernel must be able to mask
+ *          them. RAIL enables the interrupts but leaves the priority at its
+ *          reset value, which is above the kernel.
+ */
+#if !defined(EFR32_RAIL_IRQ_PRIORITY) || defined(__DOXYGEN__)
+#define EFR32_RAIL_IRQ_PRIORITY 3
+#endif
+
+#if EFR32_RAIL_USE_RAIL || defined(__DOXYGEN__)
+
+#if !OSAL_IRQ_IS_VALID_PRIORITY(EFR32_RAIL_IRQ_PRIORITY)
+#error "Invalid IRQ priority assigned to EFR32_RAIL_IRQ_PRIORITY"
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+  void rail_lld_init(void);
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* EFR32_RAIL_USE_RAIL */
+
 #endif /* HAL_RAIL_LLD_H */
 
 /** @} */

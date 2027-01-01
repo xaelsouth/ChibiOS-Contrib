@@ -80,6 +80,10 @@ Rules for port/LLD code (SILABS):
     system_efr32*.c from .../Source (CMSIS-style device support, allowed).
     The only exception is LLD/EFR32FG23/RAILv1, which wraps the Gecko RAIL
     library (sl_rail_*), not emlib.
+  - The radio interrupts use the kernel and therefore need a priority that
+    the kernel can mask. RAIL does not set one, rail_lld_init() does it with
+    EFR32_RAIL_IRQ_PRIORITY (mcuconf.h, default 3). Before 2027-01-01 it was
+    0, which stopped the kernel sporadically ("SV#8") under load.
   - When adding a new LLD driver under LLD/EFR32FG23/, add the matching
     EFR32_HAS_* / capability macros to EFR32FG23/efr32_registry.h so the
     port documents the real hardware (counts per ext/gecko_sdk device
