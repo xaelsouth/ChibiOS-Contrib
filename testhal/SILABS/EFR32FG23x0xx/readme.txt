@@ -55,6 +55,9 @@ bus gates do not establish whether a peripheral's functional clock is running.
 The separate low-power decision still uses the software consumer registry,
 which is not populated by the peripheral drivers.
 
+HFXO-CAL measures the HFXO against the LFXO and searches the tuning value with
+the smallest error. It stores nothing, see its readme.txt.
+
 DMA, CRYPTO-AES, CRC, TEMP, KEYSCAN, SYSRTC, RTC, SYSTICKv1 and SYSTICKv2
 exercise their respective peripherals. Some standalone APIs and modes do not
 have dedicated tests; inspect each test before assuming a particular path is
@@ -92,8 +95,9 @@ checked 100-byte DMA send followed by receive, as well as full-duplex
 exchange; other sizes, modes and DMA users need separate validation. The
 polled DMA completion wait has no timeout for a missing request or DMA error.
 The TIMER GPT/PWM prescaler selection rounds to powers of two and may not
-produce the requested counter frequency. RAIL-TX has reported packet-sent
-events but RF output and reception have not been independently measured.
+produce the requested counter frequency. The telegrams of
+RAIL-TX were received with an RTL-SDR and rtl_wmbus (mode C1, valid CRC);
+output power and spectrum have not been measured.
 Its SYSCLK uses HFXO to match the generated 39 MHz radio configuration.
 LCD register checks do not prove that the glass is displaying correctly;
 the LCD DMA update entry point currently uses CPU writes. On BRD2600A,

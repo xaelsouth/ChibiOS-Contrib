@@ -773,6 +773,8 @@ extern const halclkcfg_t hal_clkcfg_default;
 /* Various helpers.*/
 #include "nvic.h"
 #include "efr32_dma.h"
+#include "efr32_userdata.h"
+#include "efr32_hfxo.h"
 #include "hal_rail_lld.h"
 
 #ifdef __cplusplus

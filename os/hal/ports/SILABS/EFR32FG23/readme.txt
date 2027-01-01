@@ -38,6 +38,13 @@ Current contract (hal_lld.h), all enforced at compile time:
     board, used if neither DEVINFO nor the user data page has a value.
     Override efr32_get_hfxo_calibration_values() (CC_WEAK, like the one for the
     LFXO) to supply a value measured for each device.
+  - User data page: efr32_userdata.h describes its content as a struct. Use
+    EFR32_USERDATA->field instead of addresses. The HAL reads lfxo_tune and
+    hfxo_ctune at startup, application[] is free for the application.
+  - Order of the crystal calibration (efr32_hfxo.h): first the LFXO against an
+    external reference, then the HFXO against the LFXO with
+    efr32_hfxo_calibrate(). An error of the LFXO goes fully into the HFXO and
+    the radio frequency.
   - EFR32_NO_INIT: optional, default FALSE. TRUE skips the chip and clock
     initialization, for a program started by another one (non-secure world).
   - Define SL_TRUSTZONE_SECURE in the Makefile (UDEFS); it is also the
@@ -64,7 +71,8 @@ How to check all projects at once:
       make -C "$d" -j8 > /tmp/bo.log 2>&1 && echo "OK   $d" || { echo "FAIL $d"; grep -E 'error:|#error' /tmp/bo.log | head -3; }
     done
 
-(Latest audit: 35/35 build OK. Previously broken demos fixed:
+(Latest audit, 2027-01-01: all 38 and
+application/EFR32FG23-SMARTMETER build OK. Previously broken demos fixed:
 RT-EFR32FG23B010F512-BRD2600A — chconf.h CH_CFG_SAFETY_CHECK_HOOK, halconf.h
 bumped to VER_9_1, Makefile uses contrib hal.mk + streams.mk;
 RT-EFR32FG14P-SLWSTK6061B — startup mk gecko SDK paths, halconf VER_9_1,

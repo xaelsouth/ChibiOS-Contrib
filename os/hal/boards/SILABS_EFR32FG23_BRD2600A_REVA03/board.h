@@ -79,8 +79,10 @@
 /** LFXO default gain value manually estmated by measuring 32.768 kHz on CLKOUTn pin. */
 #define LFXO_RTC_GAIN_DEFAULT_VALUE     0x02UL
 
-/** LFXO captune default value manually estmated by measuring 32.768 kHz on CLKOUTn pin. */
-#define LFXO_RTC_CAPTUNE_DEFAULT_VALUE  0x1CUL
+/** LFXO captune default value, measured on one board against a PC clock
+    synchronized by NTP (2027-01-01): 28 = +28 ppm, 34 = 0 to +3 ppm,
+    39 = -19 ppm. */
+#define LFXO_RTC_CAPTUNE_DEFAULT_VALUE  34UL
 
 
 /*

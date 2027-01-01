@@ -463,27 +463,32 @@ void efr32_chip_init(void) {
 #endif
 }
 
+/**
+ * @brief   Returns the gain and the tuning of the LFXO, can be overridden.
+ * @details The tuning is the field lfxo_tune of the user data page
+ *          (efr32_userdata.h) or, if that is erased, the value of the board.
+ *
+ * @param[out] gain     gain of the oscillator
+ * @param[out] captune  load capacitance, 0..127
+ */
 CC_WEAK void efr32_get_lfxo_calibration_values(uint32_t *gain, uint32_t *captune) {
 
   osalDbgAssert(gain != NULL, "gain must be not NULL");
   osalDbgAssert(captune != NULL, "captune must be not NULL");
 
   *gain = LFXO_RTC_GAIN_DEFAULT_VALUE;
-  *captune = LFXO_RTC_CAPTUNE_DEFAULT_VALUE;
+  *captune = EFR32_USERDATA->lfxo_tune;
+  if (*captune > (_LFXO_CAL_CAPTUNE_MASK >> _LFXO_CAL_CAPTUNE_SHIFT)) {
+    /* Erased. */
+    *captune = LFXO_RTC_CAPTUNE_DEFAULT_VALUE;
+  }
 }
 
 #if EFR32_HFXO_ENABLED || defined(__DOXYGEN__)
-/* Load capacitance on XO is higher than on XI by this value, compensates an
-   imbalance in the chip. Same value as in emlib. */
-#define EFR32_HFXO_CTUNE_XO_DELTA        40U
-
-/* Position of the manufacturing token with the tuning value. */
-#define EFR32_MFG_CTUNE                  (*(const volatile uint16_t *)(USERDATA_BASE + 0x100UL))
-
 /**
  * @brief   Returns the crystal tuning of the HFXO, can be overridden.
- * @details First valid value of: module calibration in DEVINFO, manufacturing
- *          token in the user data page, @p EFR32_HFXO_CTUNE of the board.
+ * @details First valid value of: module calibration in DEVINFO, field
+ *          hfxo_ctune of the user data page (efr32_userdata.h), @p EFR32_HFXO_CTUNE of the board.
  *          Without any of them the reset value of the chip is used.
  *
  * @param[out] ctune_xi load capacitance on XI, 0..255
@@ -500,8 +505,8 @@ CC_WEAK void efr32_get_hfxo_calibration_values(uint32_t *ctune_xi, uint32_t *ctu
     ctune = (DEVINFO->MODXOCAL & _DEVINFO_MODXOCAL_HFXOCTUNEXIANA_MASK) >>
             _DEVINFO_MODXOCAL_HFXOCTUNEXIANA_SHIFT;
   }
-  else if (EFR32_MFG_CTUNE != 0xFFFFU) {
-    ctune = EFR32_MFG_CTUNE & 0xFFU;
+  else if (EFR32_USERDATA->hfxo_ctune != EFR32_USERDATA_ERASED16) {
+    ctune = EFR32_USERDATA->hfxo_ctune & 0xFFU;
   }
   else {
 #if defined(EFR32_HFXO_CTUNE)
